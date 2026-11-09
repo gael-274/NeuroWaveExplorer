@@ -1,0 +1,241 @@
+"""
+Animated neural-network background.
+
+Renders the full-window backdrop: a slowly morphing radial gradient, a field
+of drifting neurons connected by synapses that fade with distance, action
+potentials travelling along synapses, ambient particles and a subtle HUD
+grid.  New neurons "grow" in (scale + connection fade) whenever the
+brainwave state changes, producing the neural-network growth animation.
+
+All per-frame maths is vectorised with NumPy; drawing is batched by alpha
+bucket to keep QPainter calls low.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import List
+
+import numpy as np
+from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QRadialGradient, QLinearGradient
+from PyQt6.QtWidgets import QWidget
+
+from app.models.brain_state import BrainSnapshot
+from app.ui import theme
+
+
+class NeuralBackground(QWidget):
+    NODE_COUNT = 78
+    PARTICLE_COUNT = 110
+    LINK_DISTANCE = 165.0
+
+    def __init__(self, parent=None, seed: int = 3) -> None:
+        super().__init__(parent)
+        self._rng = np.random.default_rng(seed)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self._snap: BrainSnapshot | None = None
+        self._t = 0.0
+        self._init_nodes()
+        self._pulses: List[list] = []  # [i, j, progress, speed]
+        self.quality = 1.0  # 0.35..1, lowered automatically on slow machines
+        self._layer_cache: QPixmap | None = None
+        self._layer_key = None
+
+    # ------------------------------------------------------------------ setup
+    def _init_nodes(self) -> None:
+        rng = self._rng
+        n, m = self.NODE_COUNT, self.PARTICLE_COUNT
+        self._pos = rng.uniform(0, 1, (n, 2))
+        self._vel = rng.normal(0, 1, (n, 2)) * 0.004
+        self._age = rng.uniform(0.6, 1.0, n)          # growth factor 0..1
+        self._fire = np.zeros(n)                      # firing flash 0..1
+        self._p_pos = rng.uniform(0, 1, (m, 2))
+        self._p_vel = rng.normal(0, 1, (m, 2)) * 0.01
+        self._p_phase = rng.uniform(0, 2 * np.pi, m)
+
+    def grow(self, fraction: float = 0.35) -> None:
+        """Respawn a fraction of neurons so they visibly grow into the network."""
+        n = self.NODE_COUNT
+        idx = self._rng.choice(n, int(n * fraction), replace=False)
+        self._pos[idx] = self._rng.uniform(0, 1, (len(idx), 2))
+        self._age[idx] = 0.0
+        self._fire[idx] = 1.0
+
+    def reset(self) -> None:
+        self._init_nodes()
+        self._age[:] = 0.0
+        self._pulses.clear()
+
+    # ------------------------------------------------------------------ animation
+    def advance(self, dt: float, snap: BrainSnapshot) -> None:
+        self._snap = snap
+        if dt <= 0:
+            self.update()
+            return
+        self._t += dt
+        speed = snap.speed
+        rng = self._rng
+
+        # Neurons drift and bounce gently inside the unit square.
+        self._vel += rng.normal(0, 1, self._vel.shape) * 0.0009 * speed * dt * 60
+        self._vel *= 0.995
+        self._pos += self._vel * dt * speed * 2.0
+        for axis in (0, 1):
+            low = self._pos[:, axis] < 0
+            high = self._pos[:, axis] > 1
+            self._vel[low | high, axis] *= -1
+            self._pos[:, axis] = np.clip(self._pos[:, axis], 0, 1)
+
+        self._age = np.minimum(1.0, self._age + dt * 0.6)
+        self._fire = np.maximum(0.0, self._fire - dt * (1.5 + speed))
+
+        # Spawn action potentials – rate scales with arousal/speed.
+        spawn_rate = 2.0 + 22.0 * snap.arousal ** 1.4
+        n_spawn = rng.poisson(spawn_rate * dt)
+        if n_spawn and len(self._links) > 0:
+            picks = rng.integers(0, len(self._links), n_spawn)
+            for k in picks:
+                i, j = self._links[k]
+                self._pulses.append([int(i), int(j), 0.0, 0.6 + speed * 0.9])
+        alive = []
+        for pulse in self._pulses:
+            pulse[2] += dt * pulse[3]
+            if pulse[2] < 1.0:
+                alive.append(pulse)
+            else:
+                self._fire[pulse[1]] = 1.0
+        self._pulses = alive[-160:]
+
+        # Ambient particles: curl-ish flow field whose turbulence follows the state.
+        p = self._p_pos
+        ang = (np.sin(p[:, 1] * 6 + self._t * 0.3 * speed) + np.cos(p[:, 0] * 5 - self._t * 0.2)) * math.pi
+        flow = np.stack([np.cos(ang), np.sin(ang)], axis=1)
+        self._p_vel = self._p_vel * 0.96 + flow * 0.0009 * speed
+        self._p_pos = (p + self._p_vel * dt * 60 * 0.35) % 1.0
+        self._p_phase += dt * (1 + speed * 2)
+        self.update()
+
+    @property
+    def _links(self) -> np.ndarray:
+        return getattr(self, "_cached_links", np.empty((0, 2), dtype=int))
+
+    # ------------------------------------------------------------------ painting
+    def paintEvent(self, event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        snap = self._snap
+        prim = snap.primary if snap else (29, 233, 182)
+        sec = snap.secondary if snap else (0, 229, 255)
+        glow = snap.glow if snap else 0.6
+
+        # Static layer (colour field + HUD grid) is cached and only re-rendered when
+        # the palette changes, i.e. during state transitions.
+        p.drawPixmap(0, 0, self._static_layer(w, h, prim, sec, glow))
+
+        # Synapses
+        pts = self._pos * np.array([w, h])
+        diff = pts[:, None, :] - pts[None, :, :]
+        dist = np.sqrt((diff ** 2).sum(-1))
+        iu = np.triu_indices(len(pts), 1)
+        d = dist[iu]
+        mask = d < self.LINK_DISTANCE
+        ii, jj, dd = iu[0][mask], iu[1][mask], d[mask]
+        self._cached_links = np.stack([ii, jj], axis=1) if len(ii) else np.empty((0, 2), dtype=int)
+        strength = (1 - dd / self.LINK_DISTANCE) * np.minimum(self._age[ii], self._age[jj])
+        buckets = np.digitize(strength, [0.2, 0.4, 0.6, 0.8])
+        for b in range(5):
+            sel = buckets == b
+            if not sel.any():
+                continue
+            alpha = 10 + b * 18
+            p.setPen(QPen(theme.qcolor(theme.mix(prim, sec, 0.5), alpha), 0.8 + b * 0.15))
+            lines = [QLineF(pts[i, 0], pts[i, 1], pts[j, 0], pts[j, 1]) for i, j in zip(ii[sel], jj[sel])]
+            p.drawLines(lines)
+
+        # Action potentials travelling along synapses
+        p.setPen(Qt.PenStyle.NoPen)
+        head = theme.qcolor(theme.lighten(sec, 0.55), 230)
+        for i, j, prog, _ in self._pulses:
+            x = pts[i, 0] + (pts[j, 0] - pts[i, 0]) * prog
+            y = pts[i, 1] + (pts[j, 1] - pts[i, 1]) * prog
+            g = QRadialGradient(QPointF(x, y), 9)
+            g.setColorAt(0, head)
+            g.setColorAt(1, theme.qcolor(sec, 0))
+            p.setBrush(g)
+            p.drawEllipse(QPointF(x, y), 9, 9)
+
+        # Neurons
+        for k in range(len(pts)):
+            age = self._age[k]
+            fire = self._fire[k]
+            r = (1.6 + 2.4 * age) * (1 + fire * 0.9)
+            x, y = pts[k]
+            if fire > 0.05:
+                g = QRadialGradient(QPointF(x, y), r * 5)
+                g.setColorAt(0, theme.qcolor(theme.lighten(sec, 0.4), 140 * fire))
+                g.setColorAt(1, theme.qcolor(sec, 0))
+                p.setBrush(g)
+                p.drawEllipse(QPointF(x, y), r * 5, r * 5)
+            p.setBrush(theme.qcolor(theme.lighten(prim, 0.35 + 0.5 * fire), 90 + 140 * age))
+            p.drawEllipse(QPointF(x, y), r, r)
+
+        # Ambient particles
+        size = (snap.particle_size if snap else 3.5) * 0.55
+        density = snap.particle_density if snap else 1.0
+        count = int(min(self.PARTICLE_COUNT, self.PARTICLE_COUNT * 0.45 * density) * self.quality)
+        pp = self._p_pos[:count] * np.array([w, h])
+        twinkle = 0.5 + 0.5 * np.sin(self._p_phase[:count])
+        for (x, y), tw in zip(pp, twinkle):
+            p.setBrush(theme.qcolor(theme.lighten(sec, 0.3), 25 + 70 * tw))
+            p.drawEllipse(QPointF(x, y), size * (0.6 + tw * 0.6), size * (0.6 + tw * 0.6))
+
+        p.end()
+
+    # ------------------------------------------------------------------ cached layers
+    def _static_layer(self, w: int, h: int, prim, sec, glow: float) -> QPixmap:
+        dpr = self.devicePixelRatioF()
+        key = (w, h, dpr, tuple(int(c) // 3 for c in prim), tuple(int(c) // 3 for c in sec), round(glow, 2))
+        if self._layer_cache is not None and self._layer_key == key:
+            return self._layer_cache
+        pm = QPixmap(int(w * dpr), int(h * dpr))
+        pm.setDevicePixelRatio(dpr)
+        p = QPainter(pm)
+        # Smooth gradients are rendered at quarter resolution and scaled up.
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.drawImage(QRectF(0, 0, w, h), self._color_field(w, h, prim, sec, glow))
+        p.setPen(QPen(QColor(120, 170, 255, 9), 1))
+        step = 48
+        for x in range(0, w, step):
+            p.drawLine(x, 0, x, h)
+        for y in range(0, h, step):
+            p.drawLine(0, y, w, y)
+        p.end()
+        self._layer_cache, self._layer_key = pm, key
+        return pm
+
+    @staticmethod
+    def _color_field(w: int, h: int, prim, sec, glow: float) -> QImage:
+        sw, sh = max(8, w // 4), max(8, h // 4)
+        img = QImage(sw, sh, QImage.Format.Format_RGB32)
+        p = QPainter(img)
+        base = QLinearGradient(0, 0, 0, sh)
+        base.setColorAt(0, QColor(5, 8, 20))
+        base.setColorAt(1, QColor(2, 4, 10))
+        p.fillRect(img.rect(), base)
+        rad = QRadialGradient(QPointF(sw * 0.5, sh * 0.45), max(sw, sh) * 0.65)
+        rad.setColorAt(0.0, theme.qcolor(theme.darken(prim, 0.35), 70 + 30 * glow))
+        rad.setColorAt(0.45, theme.qcolor(theme.darken(sec, 0.7), 35))
+        rad.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(img.rect(), rad)
+        corner = QRadialGradient(QPointF(sw * 0.05, sh), sw * 0.5)
+        corner.setColorAt(0, theme.qcolor(theme.darken(sec, 0.5), 45))
+        corner.setColorAt(1, QColor(0, 0, 0, 0))
+        p.fillRect(img.rect(), corner)
+        vig = QRadialGradient(QPointF(sw * 0.5, sh * 0.5), max(sw, sh) * 0.75)
+        vig.setColorAt(0.6, QColor(0, 0, 0, 0))
+        vig.setColorAt(1.0, QColor(0, 0, 0, 150))
+        p.fillRect(img.rect(), vig)
+        p.end()
+        return img

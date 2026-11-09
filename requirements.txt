@@ -1,0 +1,15 @@
+# --- Core (required) -------------------------------------------------------
+PyQt6>=6.6
+pyqtgraph>=0.13.7
+numpy>=1.26
+scipy>=1.11
+
+# --- GPU 3D brain model (recommended) -------------------------------------
+PyOpenGL>=3.1.7
+
+# --- Optional features (the app runs without them) -------------------------
+# Binaural beats audio output (needs PortAudio; bundled in the Windows/macOS wheels,
+# on Debian/Ubuntu: sudo apt install libportaudio2)
+sounddevice>=0.4.6
+# Voice narration fallback (native `say`/espeak/Windows SAPI are used first if present)
+pyttsx3>=2.90

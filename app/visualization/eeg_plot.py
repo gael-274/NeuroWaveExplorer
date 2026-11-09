@@ -1,0 +1,92 @@
+"""
+Real-time EEG waveform plot (PyQtGraph).
+
+Displays the last few seconds of the simulated signal as a glowing trace,
+overlays the band-pass filtered component of the selected band and shows a
+large live frequency readout.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+import pyqtgraph as pg
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont
+
+from app.models.brain_state import BrainSnapshot
+from app.models.brainwave import WAVES
+from app.ui import theme
+
+
+class EEGPlot(pg.PlotWidget):
+    WINDOW_SECONDS = 5.0
+
+    def __init__(self, fs: int, parent=None) -> None:
+        # An opaque background lets Qt skip repainting the translucent widgets
+        # beneath the plot whenever PyQtGraph refreshes its scene.
+        super().__init__(parent=parent, background=(7, 12, 26))
+        self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        self.setFrameShape(pg.QtWidgets.QFrame.Shape.NoFrame)
+        self.fs = fs
+        self.setMinimumHeight(150)
+        self.setMenuEnabled(False)
+        self.setMouseEnabled(False, False)
+        self.hideButtons()
+        item = self.getPlotItem()
+        item.showGrid(x=True, y=True, alpha=0.12)
+        axis_pen = pg.mkPen(color=(130, 152, 186, 120))
+        for name in ("left", "bottom"):
+            ax = item.getAxis(name)
+            ax.setPen(axis_pen)
+            ax.setTextPen(pg.mkPen(color=(130, 152, 186)))
+            ax.setStyle(tickFont=theme.mono_font(7.5))
+        item.setLabel("left", "µV", color="#8298BA")
+        item.setLabel("bottom", "time (s)", color="#8298BA")
+        n = int(self.WINDOW_SECONDS * fs)
+        self._x = np.linspace(-self.WINDOW_SECONDS, 0, n)
+        self.setXRange(-self.WINDOW_SECONDS, 0, padding=0)
+        self._glow = self.plot(self._x, np.zeros(n), pen=pg.mkPen((0, 229, 255, 60), width=6))
+        self._band = self.plot(self._x, np.zeros(n), pen=pg.mkPen((255, 255, 255, 90), width=1.2,
+                                                                  style=Qt.PenStyle.DashLine))
+        self._trace = self.plot(self._x, np.zeros(n), pen=pg.mkPen((0, 229, 255), width=1.6))
+        self._yr = 60.0
+        self.setYRange(-self._yr, self._yr, padding=0)
+
+        self._label = pg.TextItem(anchor=(1, 0))
+        self._label.setFont(theme.ui_font(20, QFont.Weight.Black))
+        self.addItem(self._label, ignoreBounds=True)
+        self._sublabel = pg.TextItem(anchor=(1, 0), color=(130, 152, 186))
+        self._sublabel.setFont(theme.mono_font(8))
+        self.addItem(self._sublabel, ignoreBounds=True)
+        self._band_signal = np.zeros(n)
+        self.dominant_hz = 0.0
+
+    def set_band_overlay(self, band: np.ndarray) -> None:
+        n = len(self._x)
+        if len(band) >= n:
+            self._band_signal = band[-n:]
+
+    def advance(self, signal: np.ndarray, snap: BrainSnapshot, dominant_hz: float) -> None:
+        n = len(self._x)
+        y = signal[-n:]
+        if len(y) < n:
+            y = np.concatenate([np.zeros(n - len(y)), y])
+        sec = snap.secondary
+        self._trace.setData(self._x, y, pen=pg.mkPen(theme.qcolor(theme.lighten(sec, 0.25)), width=1.6))
+        self._glow.setData(self._x, y, pen=pg.mkPen(theme.qcolor(sec, 55), width=6))
+        self._band.setData(self._x, self._band_signal,
+                           pen=pg.mkPen(theme.qcolor(theme.lighten(snap.primary, 0.6), 110), width=1.1,
+                                        style=Qt.PenStyle.DashLine))
+        # Smooth auto-scaling
+        peak = max(8.0, float(np.percentile(np.abs(y), 99)) * 1.25)
+        self._yr += (peak - self._yr) * 0.05
+        self.setYRange(-self._yr, self._yr, padding=0)
+
+        target = WAVES[snap.target_index]
+        self.dominant_hz += (dominant_hz - self.dominant_hz) * 0.15
+        self._label.setText(f"{self.dominant_hz:5.1f} Hz", color=theme.qcolor(theme.lighten(sec, 0.3)))
+        self._label.setPos(-0.08, self._yr * 0.98)
+        self._sublabel.setText(f"{target.symbol} {target.name}  ·  band {target.range_label}  ·  "
+                               f"dashed = isolated {target.name.lower()} component")
+        self._sublabel.setPos(-0.08, self._yr * 0.98 - self._yr * 0.36)
