@@ -18,9 +18,9 @@ Owns the simulation models and drives every visual from a single precise
       (2 Hz)
 
 Heavy analysis runs at reduced rates; rendering stays on the GUI thread but
-is kept light enough to hold 60 FPS on typical hardware.  Model training,
-narration and audio synthesis run on background threads so the UI never
-freezes.
+is kept light enough to hold 60 FPS on typical hardware.  Model training runs
+in a separate process; narration and audio synthesis run on background
+threads, so the UI never freezes.
 """
 
 from __future__ import annotations
@@ -69,8 +69,8 @@ class MainWindow(QMainWindow):
         icon_path = ASSETS_DIR / "icon.svg"
         if icon_path.exists():
             self.setWindowIcon(QIcon(str(icon_path)))
-        self.setMinimumSize(1280, 800)
-        self.resize(1680, 980)
+        self._fitted = False
+        self._fit_to_screen()
 
         # ----------------------------------------------------------- models
         self.engine = BrainStateEngine()
@@ -126,7 +126,14 @@ class MainWindow(QMainWindow):
 
         # ----------------------------------------------------------- frame clock
         self._last = time.perf_counter()
+        # FPS = full-window repaints per second, counted by the backdrop.  Timer ticks
+        # over-count: Qt fires overdue timers back to back when painting falls behind.
         self._fps = float(target_fps)
+        self._fps_elapsed = 0.0
+        self._fps_painted = 0
+        # Render quality keeps following the timer-tick rate it was tuned on; on real
+        # painted FPS it would cut particles and brain detail on any sub-48 FPS machine.
+        self._tick_rate = float(target_fps)
         self._acc_analysis = self._acc_predict = self._acc_band = 0.0
         self._target_fps = target_fps
         self._quality = 1.0
@@ -139,6 +146,27 @@ class MainWindow(QMainWindow):
                  self.narrator.backend)
 
     # ================================================================ setup
+    def _fit_to_screen(self) -> None:
+        """Size the window to ~90 % of its screen's free area and centre it.
+
+        The 1280×800 minimum shrinks to the screen when the screen is smaller.
+        Title bar and borders are subtracted once the native frame exists.
+        """
+        avail = self.screen().availableGeometry()
+        frame = self.frameGeometry().size() - self.geometry().size()
+        room_w, room_h = avail.width() - frame.width(), avail.height() - frame.height()
+        min_w, min_h = min(1280, room_w), min(800, room_h)
+        self.setMinimumSize(min_w, min_h)
+        self.resize(max(min_w, int(room_w * 0.9)), max(min_h, int(room_h * 0.9)))
+        self.move(avail.x() + (avail.width() - self.width() - frame.width()) // 2,
+                  avail.y() + (avail.height() - self.height() - frame.height()) // 2)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._fitted:  # first show: the frame size is known now
+            self._fitted = True
+            self._fit_to_screen()
+
     def _install_shortcuts(self) -> None:
         def bind(key, slot) -> None:
             sc = QShortcut(QKeySequence(key), self)
@@ -311,7 +339,12 @@ class MainWindow(QMainWindow):
         raw_dt = now - self._last
         self._last = now
         if raw_dt > 0:
-            self._fps += (1.0 / raw_dt - self._fps) * 0.05
+            self._tick_rate += (1.0 / raw_dt - self._tick_rate) * 0.05
+        self._fps_elapsed += raw_dt
+        if self._fps_elapsed >= 0.5:
+            painted = self.background.frames_painted
+            self._fps = (painted - self._fps_painted) / self._fps_elapsed
+            self._fps_painted, self._fps_elapsed = painted, 0.0
         dt = 0.0 if self.paused else min(raw_dt, 0.1)
 
         if dt > 0:
@@ -375,7 +408,7 @@ class MainWindow(QMainWindow):
         if self._quality_timer < 2.0:
             return
         self._quality_timer = 0.0
-        ratio = self._fps / self._target_fps
+        ratio = self._tick_rate / self._target_fps
         if ratio < 0.8 and self._quality > 0.35:
             self._quality = max(0.35, self._quality - 0.15)
         elif ratio > 0.95 and self._quality < 1.0:
@@ -384,7 +417,7 @@ class MainWindow(QMainWindow):
             return
         self.background.quality = self._quality
         self.center.brain.quality = self._quality
-        log.debug("Render quality → %.2f (%.0f FPS)", self._quality, self._fps)
+        log.debug("Render quality → %.2f (%.0f FPS painted)", self._quality, self._fps)
 
     def _record_sample(self, snap) -> None:
         spec = self._spectrum
@@ -414,6 +447,7 @@ class MainWindow(QMainWindow):
     # ================================================================ lifecycle
     def closeEvent(self, event: QCloseEvent) -> None:
         self.timer.stop()
+        self.predictor.stop_training()
         if self.vr_window is not None:
             self.vr_window.close()
         if self.audio is not None:

@@ -1,7 +1,8 @@
 """
 Cognitive state inference – a small neural network trained on simulated EEG.
 
-At start-up (in a background thread) the predictor:
+At start-up (in a separate process, so the GUI thread never competes with it
+for the GIL) the predictor:
 
 1. Defines prototype *band-mixture* vectors for eight cognitive states.
 2. Synthesises hundreds of 4-second EEG windows from jittered versions of those
@@ -20,9 +21,11 @@ EEG-based state classifiers work, not a medical or psychological assessment.
 from __future__ import annotations
 
 import logging
+import multiprocessing as mp
 import threading
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from multiprocessing.connection import Connection
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -78,6 +81,13 @@ class _MLP:
         self.W2 = rng.normal(0, 1 / np.sqrt(n_hidden), (n_hidden, n_out))
         self.b2 = np.zeros(n_out)
 
+    @classmethod
+    def from_weights(cls, W1: np.ndarray, b1: np.ndarray, W2: np.ndarray, b2: np.ndarray) -> "_MLP":
+        """Rebuild a trained network from its weight arrays."""
+        model = cls.__new__(cls)
+        model.W1, model.b1, model.W2, model.b2 = W1, b1, W2, b2
+        return model
+
     def forward(self, x: np.ndarray, temperature: float = 1.0) -> Tuple[np.ndarray, np.ndarray]:
         h = np.tanh(x @ self.W1 + self.b1)
         logits = (h @ self.W2 + self.b2) / temperature
@@ -110,10 +120,59 @@ class _MLP:
                 params[i] -= lr * m_hat / (np.sqrt(v_hat) + eps)
 
 
-class CognitivePredictor:
-    """Trains (asynchronously) and runs the cognitive state classifier."""
+WINDOW_SECONDS = 4.0
 
-    WINDOW_SECONDS = 4.0
+
+def train_model(fs: int, seed: int, samples_per_state: int) -> Dict[str, object]:
+    """Synthesise the training set and fit the MLP; returns plain, picklable arrays.
+
+    A module-level function so a ``spawn``-started process (the only start method
+    on Windows) can import and run it without any Qt state.
+    """
+    analyzer = SpectralAnalyzer(fs)
+    rng = np.random.default_rng(seed)
+    gen = EEGSignalGenerator(fs=fs, seed=seed)
+    n_win = int(WINDOW_SECONDS * fs)
+    feats, labels = [], []
+    for label_idx, (_, proto, _) in enumerate(COGNITIVE_STATES):
+        proto_arr = np.asarray(proto)
+        for _ in range(samples_per_state):
+            weights = rng.dirichlet(proto_arr * 45 + 0.3)
+            gen.reset()
+            x = gen.synthesize(n_win, weights)
+            res = analyzer.analyze(x)
+            feats.append(analyzer.log_features(res.band_power))
+            labels.append(label_idx)
+    x_all = np.array(feats)
+    y_all = np.array(labels)
+    mu = x_all.mean(axis=0)
+    sigma = x_all.std(axis=0) + 1e-6
+    x_all = (x_all - mu) / sigma
+
+    order = rng.permutation(len(x_all))
+    split = int(len(order) * 0.8)
+    tr, te = order[:split], order[split:]
+    model = _MLP(5, 24, len(COGNITIVE_STATES), rng)
+    model.fit(x_all[tr], y_all[tr])
+    _, p_test = model.forward(x_all[te])
+    return {"W1": model.W1, "b1": model.b1, "W2": model.W2, "b2": model.b2, "mu": mu, "sigma": sigma,
+            "accuracy": float((p_test.argmax(axis=1) == y_all[te]).mean()), "windows": len(x_all)}
+
+
+def _training_process(conn: Connection, fs: int, seed: int, samples_per_state: int) -> None:
+    """Entry point of the training process: send ``("ok", result)`` or ``("error", message)``."""
+    try:
+        conn.send(("ok", train_model(fs, seed, samples_per_state)))
+    except Exception as exc:  # surfaced in the UI by the parent
+        conn.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        conn.close()
+
+
+class CognitivePredictor:
+    """Trains (in a separate process) and runs the cognitive state classifier."""
+
+    WINDOW_SECONDS = WINDOW_SECONDS
     TEMPERATURE = 3.0
 
     def __init__(self, fs: int = 256, seed: int = 7, samples_per_state: int = 90) -> None:
@@ -125,54 +184,60 @@ class CognitivePredictor:
         self._mu = np.zeros(5)
         self._sigma = np.ones(5)
         self._smoothed: Optional[np.ndarray] = None
+        self._process: Optional[mp.process.BaseProcess] = None
         self.accuracy: float = 0.0
         self.ready = threading.Event()
         self.error: Optional[str] = None
 
     # ------------------------------------------------------------------ training
     def train_async(self) -> threading.Thread:
-        thread = threading.Thread(target=self._train_safe, name="cognitive-model-training", daemon=True)
+        """Train in a child process; a daemon thread waits for the result and installs it.
+
+        Training is CPU-bound Python/NumPy work.  In a thread it holds the GIL for
+        most of 15–25 s and starves the GUI thread; a separate process does not.
+        The waiting thread blocks in ``recv`` with the GIL released.
+        """
+        ctx = mp.get_context("spawn")
+        parent, child = ctx.Pipe(duplex=False)
+        self._process = ctx.Process(target=_training_process, name="cognitive-model-training",
+                                    args=(child, self.fs, self._seed, self._samples_per_state), daemon=True)
+        self._process.start()
+        child.close()  # the parent keeps only its end, so recv() sees EOF if the child dies
+        thread = threading.Thread(target=self._receive, args=(parent,), name="cognitive-model-receiver",
+                                  daemon=True)
         thread.start()
         return thread
 
-    def _train_safe(self) -> None:
+    def _receive(self, conn: Connection) -> None:
         try:
-            self.train()
-        except Exception as exc:  # pragma: no cover - defensive, surfaced in UI
-            self.error = str(exc)
-            log.exception("Cognitive model training failed")
+            status, payload = conn.recv()
+        except (EOFError, OSError):
+            status, payload = "error", "training process exited before sending a model"
+        finally:
+            conn.close()
+        if status == "ok":
+            self._install(payload)
+        else:
+            self.error = str(payload)
+            log.error("Cognitive model training failed: %s", payload)
+
+    def stop_training(self) -> None:
+        """Terminate the training process if it is still running (called on exit)."""
+        if self._process is not None and self._process.is_alive():
+            self._process.terminate()
+            self._process.join(1.0)
 
     def train(self) -> None:
-        rng = np.random.default_rng(self._seed)
-        gen = EEGSignalGenerator(fs=self.fs, seed=self._seed)
-        n_win = int(self.WINDOW_SECONDS * self.fs)
-        feats, labels = [], []
-        for label_idx, (_, proto, _) in enumerate(COGNITIVE_STATES):
-            proto_arr = np.asarray(proto)
-            for _ in range(self._samples_per_state):
-                weights = rng.dirichlet(proto_arr * 45 + 0.3)
-                gen.reset()
-                x = gen.synthesize(n_win, weights)
-                res = self._analyzer.analyze(x)
-                feats.append(self._analyzer.log_features(res.band_power))
-                labels.append(label_idx)
-        x_all = np.array(feats)
-        y_all = np.array(labels)
-        self._mu = x_all.mean(axis=0)
-        self._sigma = x_all.std(axis=0) + 1e-6
-        x_all = (x_all - self._mu) / self._sigma
+        """Train synchronously in this process."""
+        self._install(train_model(self.fs, self._seed, self._samples_per_state))
 
-        order = rng.permutation(len(x_all))
-        split = int(len(order) * 0.8)
-        tr, te = order[:split], order[split:]
-        model = _MLP(5, 24, len(COGNITIVE_STATES), rng)
-        model.fit(x_all[tr], y_all[tr])
-        _, p_test = model.forward(x_all[te])
-        self.accuracy = float((p_test.argmax(axis=1) == y_all[te]).mean())
-        self._model = model
+    def _install(self, result: Dict[str, object]) -> None:
+        self._mu, self._sigma = result["mu"], result["sigma"]
+        self.accuracy = float(result["accuracy"])
+        self._model = _MLP.from_weights(*(result[k] for k in ("W1", "b1", "W2", "b2")))
         self.ready.set()
         log.info("Cognitive model trained on %d simulated EEG windows (held-out accuracy %.1f%%)",
-                 len(x_all), self.accuracy * 100)
+                 result["windows"], self.accuracy * 100)
 
     # ------------------------------------------------------------------ inference
     def reset(self) -> None:

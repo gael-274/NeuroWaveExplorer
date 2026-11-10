@@ -36,6 +36,16 @@ class QtLogBridge(QObject, logging.Handler):
             # The Qt object may already be deleted during interpreter shutdown.
             pass
 
+    def detach(self) -> None:
+        """Remove this handler from the root logger and close it.
+
+        Call when the Qt event loop ends.  PyQt deletes the C++ side of QObjects
+        during interpreter exit, before ``logging.shutdown`` runs; a handler that
+        is still registered then raises ``RuntimeError`` from that atexit hook.
+        """
+        logging.getLogger().removeHandler(self)
+        self.close()
+
 
 def configure_logging(level: int = logging.INFO) -> QtLogBridge:
     root = logging.getLogger()

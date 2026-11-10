@@ -44,6 +44,7 @@ class NeuralBackground(QWidget):
         self._layer_cache: QPixmap | None = None
         self._sprites: dict = {}
         self._layer_key = None
+        self.frames_painted = 0  # the backdrop repaints once per window frame: the app's FPS source
 
     # ------------------------------------------------------------------ setup
     def _init_nodes(self) -> None:
@@ -125,6 +126,7 @@ class NeuralBackground(QWidget):
 
     # ------------------------------------------------------------------ painting
     def paintEvent(self, event) -> None:
+        self.frames_painted += 1
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()

@@ -106,7 +106,8 @@ Files are saved under `~/NeuroWaveExplorer/` in `screenshots/`, `sessions/` and 
 - Costly layers are rendered once and cached as pixmaps: the colour field and grid of the backdrop, the frosted glass cards, and the brain's cortical folds. The full-window repaint is requested last in each frame so Qt draws everything in a single pass.
 - Particle simulation is vectorized with NumPy, and drawing is grouped by alpha level.
 - **Adaptive quality:** if the frame rate stays below 80% of the target, particle budgets shrink automatically (down to 35%) and grow back when there is spare time.
-- Model training, narration and audio synthesis run on background threads, so the UI never freezes.
+- Model training runs in a separate process (it would otherwise hold Python's GIL and stall the UI); narration and audio synthesis run on background threads.
+- The **RENDER FPS** readout counts frames actually painted, measured over half-second windows.
 - The 3D brain and, with `--opengl`, the plots render on the GPU through OpenGL.
 
 ---

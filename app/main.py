@@ -84,8 +84,14 @@ def main(argv: list[str] | None = None) -> int:
         screens.move_to_screen(window, args.screen - 1)
     if args.fullscreen:
         window.toggle_fullscreen()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        bridge.detach()
 
 
 if __name__ == "__main__":
+    # Model training runs in a spawned process; this keeps that working in frozen builds.
+    import multiprocessing
+    multiprocessing.freeze_support()
     sys.exit(main())
