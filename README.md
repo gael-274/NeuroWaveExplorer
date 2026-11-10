@@ -50,6 +50,7 @@ If audio, voice or OpenGL is missing, that one feature turns itself off and the 
 | `Space` | Pause / resume | `S` | Save a PNG screenshot |
 | `R` | Reset session | `C` | Save session data to CSV |
 | `F` | Fullscreen | `Esc` | Leave fullscreen / close the VR window |
+| `P` | Performance mode on/off (remembered) | | |
 
 The buttons in the top command bar do the same things. Click the oscilloscope to switch between the Y–T sweep and the X–Y phase plot.
 
@@ -107,7 +108,10 @@ Files are saved under `~/NeuroWaveExplorer/` in `screenshots/`, `sessions/` and 
 - Particle simulation is vectorized with NumPy, and drawing is grouped by alpha level.
 - **Adaptive quality:** if the frame rate stays below 80% of the target, particle budgets shrink automatically (down to 35%) and grow back when there is spare time.
 - Model training runs in a separate process (it would otherwise hold Python's GIL and stall the UI); narration and audio synthesis run on background threads.
-- The **RENDER FPS** readout counts frames actually painted, measured over half-second windows.
+- The **RENDER FPS** readout counts frames actually painted, measured over half-second windows. Its label shows the frame-clock rate (`RENDER @60`).
+- **Performance mode** (`P` or the **PERF** button; off by default, and the choice is remembered) is for slower machines:
+  - It draws thinner and fewer synapse lines in the backdrop, half the ambient particles, and a single-pass EEG glow.
+  - It paces the frame clock: if fewer than 55 frames per second are painted for 3 seconds, the clock locks to a steady 30 FPS (`RENDER @30 LOCK`). It returns to 60 once a frame takes less than 75% of the 60 FPS budget.
 - The 3D brain and, with `--opengl`, the plots render on the GPU through OpenGL.
 
 ---

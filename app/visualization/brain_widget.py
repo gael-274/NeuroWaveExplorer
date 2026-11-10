@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import QWidget
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import WAVES
 from app.ui import theme
+from app.ui.widgets import FlexHeight
 from app.visualization.fastdraw import draw_dots
 
 
@@ -116,7 +117,7 @@ def _build_folia() -> QPainterPath:
     return path
 
 
-class BrainWidget(QWidget):
+class BrainWidget(FlexHeight, QWidget):
     """Central animated brain + HUD rings."""
 
     MAX_PARTICLES = 320
@@ -124,7 +125,8 @@ class BrainWidget(QWidget):
     def __init__(self, parent=None, eye_offset: float = 0.0, show_hud: bool = True, seed: int = 11) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumSize(320, 260)
+        self.setMinimumWidth(260)
+        self.set_flex_height(260, 170)
         self.eye_offset = eye_offset
         self.show_hud = show_hud
         self._rng = np.random.default_rng(seed)

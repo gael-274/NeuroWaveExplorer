@@ -8,13 +8,73 @@ from __future__ import annotations
 import math
 from typing import Optional, Sequence
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen,
                          QPixmap, QRadialGradient)
 from PyQt6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from app.models.brainwave import WaveState
 from app.ui import theme
+
+
+class FlexHeight:
+    """Mixin for widgets: a preferred height plus a smaller minimum it may shrink to.
+
+    Layouts give every widget its preferred height whenever the window has room,
+    so the design is unchanged on roomy screens; on short screens they compress
+    towards the minimum instead of squeezing widgets past it and overlapping them.
+    List the mixin before the Qt base class.
+    """
+
+    _preferred_h = 0
+
+    def set_flex_height(self, preferred: int, minimum: int) -> None:
+        self._preferred_h = preferred
+        self.setMinimumHeight(minimum)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        hint = super().sizeHint()
+        return QSize(max(hint.width(), self.minimumWidth()), max(hint.height(), self._preferred_h))
+
+
+class WrapLabel(QLabel):
+    """Word-wrapped label whose wrapped height is an ordinary minimum height.
+
+    A plain word-wrapped QLabel reports height-for-width, which makes every
+    enclosing layout treat its card's *preferred* height as fixed: cards can then
+    neither compress on short windows nor count the label in their minimum, and
+    the label ends up overlapping its neighbours.  The side panels have a fixed
+    width, so the wrapped height is known after each resize or text change.
+    """
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None, min_height: int = 0) -> None:
+        super().__init__(text, parent)
+        self._floor = min_height
+        self.setWordWrap(True)
+        policy = self.sizePolicy()
+        policy.setHeightForWidth(False)
+        self.setSizePolicy(policy)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt API
+        return False
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
+        # QLabel guesses a wrap width for its hint; the real wrapped height is exact.
+        return QSize(super().sizeHint().width(), self.minimumHeight())
+
+    def setText(self, text: str) -> None:  # noqa: N802 - Qt API
+        super().setText(text)
+        self._sync_height()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._sync_height()
+
+    def _sync_height(self) -> None:
+        h = max(self._floor, super().heightForWidth(max(1, self.width())) if self.text() else 0)
+        if h != self.minimumHeight():
+            self.setMinimumHeight(h)
 
 
 class GlassCard(QFrame):
@@ -185,7 +245,7 @@ class GradientTitle(QWidget):
             p.drawText(QRectF(2, 40, w, 18), Qt.AlignmentFlag.AlignLeft, self._subtitle.upper())
 
 
-class WaveButton(QWidget):
+class WaveButton(FlexHeight, QWidget):
     """Large selectable button representing one brainwave mode."""
 
     clicked = pyqtSignal(int)
@@ -197,7 +257,7 @@ class WaveButton(QWidget):
         self._hover = False
         self._glow = 0.0
         self._phase = 0.0
-        self.setMinimumHeight(52)
+        self.set_flex_height(52, 42)  # the 36 px badge and both label lines still fit
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setToolTip(f"{wave.name} waves · {wave.range_label} · press {wave.key}")
@@ -305,7 +365,7 @@ class WaveButton(QWidget):
         p.drawText(key_r, Qt.AlignmentFlag.AlignCenter, self.wave.key)
 
 
-class AnimatedBar(QWidget):
+class AnimatedBar(FlexHeight, QWidget):
     """Labelled horizontal bar whose value eases towards its target."""
 
     def __init__(self, label: str, parent: Optional[QWidget] = None, show_percent: bool = True) -> None:
@@ -317,7 +377,7 @@ class AnimatedBar(QWidget):
         self._color_b = (140, 120, 255)
         self._show_percent = show_percent
         self._highlight = False
-        self.setMinimumHeight(22)
+        self.set_flex_height(22, 17)
         self.setMaximumHeight(24)
 
     def set_target(self, value: float, color_a=None, color_b=None, highlight: bool = False) -> None:

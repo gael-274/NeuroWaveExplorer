@@ -21,6 +21,11 @@ Heavy analysis runs at reduced rates; rendering stays on the GUI thread but
 is kept light enough to hold 60 FPS on typical hardware.  Model training runs
 in a separate process; narration and audio synthesis run on background
 threads, so the UI never freezes.
+
+Performance mode (P, off by default, remembered with QSettings) lightens the
+backdrop and the EEG glow and paces the frame clock: when painted FPS stays
+under 55 for 3 s the clock locks to a steady 30 FPS, and it returns to 60 once
+the measured frame cost (tick + window paint) leaves clear headroom.
 """
 
 from __future__ import annotations
@@ -30,9 +35,9 @@ import time
 from typing import Optional
 
 import numpy as np
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QEvent, QSettings, Qt, QTimer
 from PyQt6.QtGui import QCloseEvent, QIcon, QKeySequence, QShortcut
-from PyQt6.QtWidgets import QHBoxLayout, QMainWindow, QVBoxLayout
+from PyQt6.QtWidgets import QFrame, QHBoxLayout, QMainWindow, QScrollArea, QVBoxLayout, QWidget
 
 from app.models.analysis import SpectralAnalyzer, SpectrumResult
 from app.models.brain_state import BrainStateEngine
@@ -61,6 +66,13 @@ class MainWindow(QMainWindow):
     ANALYSIS_INTERVAL = 0.05     # spectrum / meters (20 Hz)
     PREDICT_INTERVAL = 0.5       # cognitive inference (2 Hz)
     BAND_INTERVAL = 0.1          # isolated-band overlay filter (10 Hz)
+    # Frame pacing (performance mode only)
+    PACE_SLOW_FPS = 55 / 60      # painted FPS below this share of the target counts as slow…
+    PACE_HOLD = 3.0              # …for this long before the clock drops / rises
+    PACE_HEADROOM = 0.75         # rise again once tick + paint fit in 75 % of the target budget
+    SETTING_PERF = "render/performance_mode"
+    # Frame-cost timings, read by event() – which can run before __init__ finishes.
+    _tick_ms = _paint_ms = _frame_ms = 0.0
 
     def __init__(self, log_bridge: Optional[QtLogBridge] = None, target_fps: int = 60,
                  enable_audio: bool = True) -> None:
@@ -106,7 +118,7 @@ class MainWindow(QMainWindow):
         body.addWidget(self.left)
         body.addWidget(self.center, 1)
         body.addWidget(self.right)
-        outer.addLayout(body, 1)
+        outer.addWidget(self._scroll_host(body), 1)
         self.toast = Toast(self.background)
         self.vr_window: Optional[VRWindow] = None
 
@@ -136,16 +148,41 @@ class MainWindow(QMainWindow):
         self._tick_rate = float(target_fps)
         self._acc_analysis = self._acc_predict = self._acc_band = 0.0
         self._target_fps = target_fps
+        self._clock_fps = target_fps          # active frame-clock rate
+        self._low_fps = max(15, target_fps // 2)
+        self._pace_for = 0.0                  # how long the pacing condition has held
         self._quality = 1.0
         self._quality_timer = 0.0
         self.timer = QTimer(self)
         self.timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self._tick)
         self.timer.start(max(1, int(1000 / target_fps)))
+
+        self.performance_mode = False
+        self._settings = QSettings()
+        if self._settings.value(self.SETTING_PERF, False, type=bool):
+            self.set_performance_mode(True, remember=False)
         log.info("NeuroWave Explorer started (target %d FPS, narration: %s)", target_fps,
                  self.narrator.backend)
 
     # ================================================================ setup
+    @staticmethod
+    def _scroll_host(body: QHBoxLayout) -> QScrollArea:
+        """Host the three panels; scrolls only on screens too small even for their minimums.
+
+        Whenever the panels fit (compressing towards their minimum heights first),
+        they fill the area exactly and no scrollbar shows.
+        """
+        content = QWidget()
+        content.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        content.setLayout(body)
+        area = QScrollArea()
+        area.setWidget(content)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        return area
+
     def _fit_to_screen(self) -> None:
         """Size the window to ~90 % of its screen's free area and centre it.
 
@@ -186,6 +223,7 @@ class MainWindow(QMainWindow):
         bind(Qt.Key.Key_M, lambda: self._on_action("screen"))
         bind(Qt.Key.Key_S, lambda: self._on_action("screenshot"))
         bind(Qt.Key.Key_C, lambda: self._on_action("csv"))
+        bind(Qt.Key.Key_P, lambda: self._on_action("perf"))
 
     def _reset_state(self) -> None:
         """Return every model and visual to the Alpha baseline."""
@@ -285,6 +323,34 @@ class MainWindow(QMainWindow):
             self.export_session()
         elif key == "fullscreen":
             self.toggle_fullscreen()
+        elif key == "perf":
+            on = self.set_performance_mode(not self.performance_mode)
+            self.toast.show_message("Performance mode on · lighter rendering, 30 FPS lock when slow"
+                                    if on else "Performance mode off · full detail")
+
+    def set_performance_mode(self, on: bool, remember: bool = True) -> bool:
+        """Switch the lighter render path and frame pacing; optionally store the choice."""
+        self.performance_mode = on
+        self.background.performance_mode = on
+        self.center.eeg.set_simple_glow(on)
+        self.top_bar.set_checked("perf", on)
+        self._pace_for = 0.0
+        if not on:
+            self._set_clock(self._target_fps)
+        if remember:
+            self._settings.setValue(self.SETTING_PERF, on)
+        log.info("Performance mode %s", "on" if on else "off")
+        return on
+
+    def _set_clock(self, fps: int) -> None:
+        """Run the frame clock at ``fps``; dt-based animation keeps the same speed."""
+        if fps == self._clock_fps:
+            return
+        self._clock_fps = fps
+        self._tick_rate = float(fps)
+        self._pace_for = 0.0
+        self.timer.setInterval(max(1, int(1000 / fps)))
+        log.info("Frame clock → %d FPS", fps)
 
     def _toggle_binaural(self) -> None:
         if self.audio is None:
@@ -344,6 +410,8 @@ class MainWindow(QMainWindow):
         if self._fps_elapsed >= 0.5:
             painted = self.background.frames_painted
             self._fps = (painted - self._fps_painted) / self._fps_elapsed
+            if self.performance_mode:
+                self._pace(self._fps_elapsed)
             self._fps_painted, self._fps_elapsed = painted, 0.0
         dt = 0.0 if self.paused else min(raw_dt, 0.1)
 
@@ -390,7 +458,8 @@ class MainWindow(QMainWindow):
 
         # ---- render
         signal = self.generator.window(6.0)
-        self.top_bar.advance(raw_dt, snap, self.session.elapsed, self._fps)
+        self.top_bar.advance(raw_dt, snap, self.session.elapsed, self._fps, self._clock_fps,
+                             self._clock_fps < self._target_fps)
         self.top_bar.status.screen_label = self._screen_label()
         self.left.advance(dt if dt > 0 else 0.0, snap, self.session.elapsed)
         self.center.brain.fps = self._fps
@@ -401,6 +470,35 @@ class MainWindow(QMainWindow):
         # The backdrop invalidates the whole window; doing it last lets Qt merge every
         # child invalidation above into this single full-window repaint pass.
         self.background.advance(dt, snap)
+        self._tick_ms = (time.perf_counter() - now) * 1000
+
+    def event(self, event: QEvent) -> bool:
+        """Time the window's repaint pass (UpdateRequest paints every dirty widget)."""
+        if event.type() != QEvent.Type.UpdateRequest:
+            return super().event(event)
+        start = time.perf_counter()
+        handled = super().event(event)
+        self._paint_ms = (time.perf_counter() - start) * 1000
+        self._frame_ms += (self._tick_ms + self._paint_ms - self._frame_ms) * 0.1
+        return handled
+
+    def _pace(self, elapsed: float) -> None:
+        """Lock the clock to the low rate when 60 can't be held, and lift it with headroom.
+
+        Dropping looks at painted FPS.  At the low rate painted FPS can't show headroom,
+        so rising looks at the measured cost of one frame against the full-rate budget.
+        """
+        if self._low_fps >= self._target_fps:
+            return
+        if self._clock_fps == self._target_fps:
+            held = self._fps < self._target_fps * self.PACE_SLOW_FPS
+            target = self._low_fps
+        else:
+            held = self._frame_ms < 1000 / self._target_fps * self.PACE_HEADROOM
+            target = self._target_fps
+        self._pace_for = self._pace_for + elapsed if held else 0.0
+        if self._pace_for >= self.PACE_HOLD:
+            self._set_clock(target)
 
     def _adapt_quality(self, raw_dt: float) -> None:
         """Scale particle budgets so slower machines keep a fluid frame rate."""
@@ -408,7 +506,7 @@ class MainWindow(QMainWindow):
         if self._quality_timer < 2.0:
             return
         self._quality_timer = 0.0
-        ratio = self._tick_rate / self._target_fps
+        ratio = self._tick_rate / self._clock_fps  # a paced 30 FPS clock is not "slow"
         if ratio < 0.8 and self._quality > 0.35:
             self._quality = max(0.35, self._quality - 0.15)
         elif ratio > 0.95 and self._quality < 1.0:

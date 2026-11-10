@@ -22,10 +22,11 @@ from scipy.interpolate import CubicSpline
 
 from app.models.brain_state import BrainSnapshot
 from app.ui import theme
+from app.ui.widgets import FlexHeight
 from app.visualization.fastdraw import draw_polyline
 
 
-class Oscilloscope(QWidget):
+class Oscilloscope(FlexHeight, QWidget):
     TRACE_POINTS = 170
     PERSISTENCE = 5
 
@@ -33,7 +34,7 @@ class Oscilloscope(QWidget):
         super().__init__(parent)
         self.fs = fs
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumHeight(140)
+        self.set_flex_height(140, 96)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click to switch between Y–T sweep and X–Y phase plot")
         self.xy_mode = False

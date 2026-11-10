@@ -9,12 +9,12 @@ from typing import Dict, Optional
 
 import numpy as np
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QLabel, QTextBrowser, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QTextBrowser, QVBoxLayout, QWidget
 
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import EMOTION_AXES, WaveState
 from app.models.cognitive_predictor import STATE_LABELS, Prediction
-from app.ui.widgets import AnimatedBar, GlassCard
+from app.ui.widgets import AnimatedBar, GlassCard, WrapLabel
 
 
 def wave_html(wave: WaveState) -> str:
@@ -59,6 +59,7 @@ class RightPanel(QWidget):
         self.browser = QTextBrowser()
         self.browser.setOpenExternalLinks(False)
         self.browser.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.browser.setMinimumHeight(30)  # scrolls; the first lines stay visible on short windows
         self.science_card.body.addWidget(self.browser)
         layout.addWidget(self.science_card, 1)
 
@@ -69,9 +70,8 @@ class RightPanel(QWidget):
             bar = AnimatedBar(axis)
             self.emotion_bars[axis] = bar
             self.emotion_card.body.addWidget(bar)
-        note = QLabel("Affective tones commonly associated with this rhythm (simulated).")
+        note = WrapLabel("Affective tones commonly associated with this rhythm (simulated).")
         note.setObjectName("Faint")
-        note.setWordWrap(True)
         self.emotion_card.body.addWidget(note)
         layout.addWidget(self.emotion_card)
 
@@ -82,15 +82,13 @@ class RightPanel(QWidget):
             bar = AnimatedBar(label)
             self.cog_bars[label] = bar
             self.cognitive_card.body.addWidget(bar)
-        self.insight = QLabel("Training neural network on simulated EEG…")
-        self.insight.setWordWrap(True)
+        self.insight = WrapLabel(min_height=48)
         self.insight.setTextFormat(Qt.TextFormat.RichText)
         self.insight.setStyleSheet("QLabel { color: #C9DBF5; font-size: 8.5pt; }")
-        self.insight.setMinimumHeight(48)
+        self.insight.setText("Training neural network on simulated EEG…")
         self.cognitive_card.body.addWidget(self.insight)
-        self.model_info = QLabel("")
+        self.model_info = WrapLabel()
         self.model_info.setObjectName("Faint")
-        self.model_info.setWordWrap(True)
         self.cognitive_card.body.addWidget(self.model_info)
         layout.addWidget(self.cognitive_card)
 

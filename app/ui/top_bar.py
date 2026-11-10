@@ -1,5 +1,6 @@
 """
-JARVIS-style command bar: system status, clocks, FPS and action buttons.
+JARVIS-style command bar: system status, clocks, FPS / frame-clock rate and
+action buttons.
 """
 
 from __future__ import annotations
@@ -26,11 +27,16 @@ class StatusReadout(QWidget):
         self._snap: Optional[BrainSnapshot] = None
         self._elapsed = 0.0
         self._fps = 0.0
+        self._clock = 60
+        self._locked = False
         self._blink = 0.0
         self.screen_label = ""
 
-    def advance(self, dt: float, snap: BrainSnapshot, elapsed: float, fps: float) -> None:
+    def advance(self, dt: float, snap: BrainSnapshot, elapsed: float, fps: float,
+                clock: int, locked: bool) -> None:
+        """``clock`` is the frame-clock rate; ``locked`` marks a frame-pacing drop."""
         self._snap, self._elapsed, self._fps = snap, elapsed, fps
+        self._clock, self._locked = clock, locked
         self._blink = (self._blink + dt * 1.5) % 1.0
         self.update()
 
@@ -57,16 +63,17 @@ class StatusReadout(QWidget):
                    f"MODE {snap.target.name.upper():<6} · {self.screen_label}")
 
         x = 270
+        render = f"RENDER @{self._clock}" + (" LOCK" if self._locked else "")
         for label, value in (("LOCAL", datetime.now().strftime("%H:%M:%S")),
                              ("SESSION", SessionRecorder.format_elapsed(self._elapsed)),
-                             ("RENDER", f"{self._fps:4.0f} FPS")):
-            p.setPen(theme.TEXT_FAINT)
+                             (render, f"{self._fps:4.0f} FPS")):
+            p.setPen(theme.TEXT_FAINT if label != render or not self._locked else QColor(255, 190, 60, 200))
             p.setFont(theme.mono_font(6.5, QFont.Weight.Bold))
-            p.drawText(QRectF(x, 4, 80, 12), Qt.AlignmentFlag.AlignLeft, label)
+            p.drawText(QRectF(x, 4, 100, 12), Qt.AlignmentFlag.AlignLeft, label)
             p.setPen(theme.qcolor(theme.lighten(sec, 0.45)))
             p.setFont(theme.mono_font(10, QFont.Weight.Bold))
             p.drawText(QRectF(x, 16, 90, 18), Qt.AlignmentFlag.AlignLeft, value)
-            x += 70 if label == "RENDER" else 72
+            x += 72
         p.end()
 
 
@@ -82,8 +89,15 @@ class TopBar(QWidget):
         ("screen", "DISPLAY ▸", False, "Move the window to the next monitor (M)"),
         ("screenshot", "SNAPSHOT", False, "Export a PNG screenshot (S)"),
         ("csv", "EXPORT CSV", False, "Save session data to CSV (C)"),
+        ("perf", "PERF", True, "Performance mode: lighter backdrop and EEG glow, 30 FPS lock "
+                               "when 60 can't be held (P)"),
         ("fullscreen", "FULLSCREEN", True, "Toggle fullscreen (F / Esc)"),
     )
+    # Labels for windows too narrow for the full ones (tooltips keep the full text).
+    SHORT_TEXT = {"3d": "3D", "binaural": "BEATS", "narrate": "VOICE", "vr": "VR",
+                  "screen": "DISP ▸", "screenshot": "SHOT", "csv": "CSV", "fullscreen": "FULL"}
+    #: Layout tiers, tried in order until the bar fits: (tight padding, short labels).
+    TIERS = ((False, False), (True, False), (True, True))
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -116,6 +130,33 @@ class TopBar(QWidget):
                 self.volume.setToolTip("Binaural volume")
                 self.volume.valueChanged.connect(lambda v: self.volume_changed.emit(v / 100))
                 lay.addWidget(self.volume)
+        self._tier = 0
+        self._tier_widths: list[int] = []
+
+    def _apply_tier(self, tier: int) -> None:
+        compact, short = self.TIERS[tier]
+        for key, text, _checkable, _tip in self.BUTTONS:
+            btn = self.buttons[key]
+            btn.setProperty("compact", compact)
+            btn.setText(self.SHORT_TEXT.get(key, text) if short else text)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+            btn.updateGeometry()
+        self.layout().invalidate()
+        self._tier = tier
+
+    def resizeEvent(self, event) -> None:
+        """Tighten the buttons, then shorten their labels, only when the full bar doesn't fit."""
+        super().resizeEvent(event)
+        if not self._tier_widths:  # measured once, with the stylesheet applied
+            for tier in range(len(self.TIERS)):
+                self._apply_tier(tier)
+                self._tier_widths.append(self.layout().minimumSize().width())
+            self._tier = -1
+        fits = [t for t, need in enumerate(self._tier_widths) if need <= self.width()]
+        tier = fits[0] if fits else len(self.TIERS) - 1
+        if tier != self._tier:
+            self._apply_tier(tier)
 
     def set_checked(self, key: str, checked: bool) -> None:
         btn = self.buttons.get(key)
@@ -124,9 +165,10 @@ class TopBar(QWidget):
             btn.setChecked(checked)
             btn.blockSignals(False)
 
-    def advance(self, dt: float, snap: BrainSnapshot, elapsed: float, fps: float) -> None:
+    def advance(self, dt: float, snap: BrainSnapshot, elapsed: float, fps: float,
+                clock: int = 60, locked: bool = False) -> None:
         self._accent = snap.secondary
-        self.status.advance(dt, snap, elapsed, fps)
+        self.status.advance(dt, snap, elapsed, fps, clock, locked)
         self.update()
 
     def paintEvent(self, _e) -> None:

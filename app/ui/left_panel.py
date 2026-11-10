@@ -10,14 +10,26 @@ from typing import Dict, List, Optional
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QRadialGradient, QLinearGradient
-from PyQt6.QtWidgets import (QGridLayout, QLabel, QListWidget, QListWidgetItem, QTabWidget,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QFrame, QGridLayout, QLabel, QListWidget, QListWidgetItem, QScrollArea,
+                             QSizePolicy, QTabWidget, QVBoxLayout, QWidget)
 
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import WAVES
 from app.models.session import SessionRecorder, WaveEvent
 from app.ui import theme
-from app.ui.widgets import AnimatedBar, GlassCard, GradientTitle, WaveButton
+from app.ui.widgets import AnimatedBar, FlexHeight, GlassCard, GradientTitle, WaveButton, WrapLabel
+
+
+def _scrolling(page: QWidget) -> QScrollArea:
+    """Wrap a console page so a short window scrolls it instead of crushing its rows."""
+    area = QScrollArea()
+    area.setWidget(page)
+    area.setWidgetResizable(True)
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    area.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    area.setMinimumHeight(48)  # about two rows
+    return area
 
 SHORTCUTS = (
     ("1 – 5", "Delta · Theta · Alpha · Beta · Gamma"),
@@ -32,15 +44,16 @@ SHORTCUTS = (
     ("M", "Move to next monitor"),
     ("S", "Export screenshot"),
     ("C", "Save session CSV"),
+    ("P", "Performance mode on/off"),
 )
 
 
-class StateIndicator(QWidget):
+class StateIndicator(FlexHeight, QWidget):
     """Large animated readout of the active brainwave state."""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.setMinimumHeight(118)
+        self.set_flex_height(118, 110)  # the sync line ends at y = 110
         self._snap: Optional[BrainSnapshot] = None
         self._elapsed = 0.0
         self._phase = 0.0
@@ -121,10 +134,9 @@ class LeftPanel(QWidget):
 
         self.title = GradientTitle("NeuroWave Explorer", "Brainwave Visualization Simulator")
         layout.addWidget(self.title)
-        disclaimer = QLabel("Educational simulation driven by keyboard input — "
-                            "it does not read or measure real brain signals.")
+        disclaimer = WrapLabel("Educational simulation driven by keyboard input — "
+                               "it does not read or measure real brain signals.")
         disclaimer.setObjectName("Faint")
-        disclaimer.setWordWrap(True)
         layout.addWidget(disclaimer)
 
         # --- selection
@@ -148,11 +160,12 @@ class LeftPanel(QWidget):
         tabs = QTabWidget()
         tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         tabs.tabBar().setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        tabs.addTab(self._build_shortcuts(), "KEYS")
-        tabs.addTab(self._build_history(), "HISTORY")
+        tabs.addTab(_scrolling(self._build_shortcuts()), "KEYS")
+        tabs.addTab(_scrolling(self._build_history()), "HISTORY")
         self.log_list = QListWidget()
         self.log_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.log_list.setFont(theme.mono_font(7.5))
+        self.log_list.setMinimumHeight(48)  # match the scrolling pages; tabs take the tallest minimum
         tabs.addTab(self.log_list, "LOG")
         self.session_card.body.addWidget(tabs)
         layout.addWidget(self.session_card, 1)
@@ -174,6 +187,8 @@ class LeftPanel(QWidget):
             d = QLabel(desc)
             d.setObjectName("Dim")
             d.setFont(theme.ui_font(8.5))
+            # Width comes from the panel, not the text: keeps the page as wide as its scroll view.
+            d.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
             grid.addWidget(k, row, 0)
             grid.addWidget(d, row, 1)
         grid.setColumnStretch(1, 1)

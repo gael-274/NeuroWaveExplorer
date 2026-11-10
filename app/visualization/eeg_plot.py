@@ -16,22 +16,24 @@ from PyQt6.QtGui import QFont
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import WAVES
 from app.ui import theme
+from app.ui.widgets import FlexHeight
 from app.visualization.fastdraw import ChunkedCurveItem
 
 
-class EEGPlot(pg.PlotWidget):
+class EEGPlot(FlexHeight, pg.PlotWidget):
     WINDOW_SECONDS = 5.0
     RANGE_STEP = 0.03  # re-apply the auto-scaled Y range only after a 3 % change
+    BACKGROUND = (7, 12, 26)
 
     def __init__(self, fs: int, parent=None) -> None:
         # An opaque background lets Qt skip repainting the translucent widgets
         # beneath the plot whenever PyQtGraph refreshes its scene.
-        super().__init__(parent=parent, background=(7, 12, 26))
+        super().__init__(parent=parent, background=self.BACKGROUND)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setFrameShape(pg.QtWidgets.QFrame.Shape.NoFrame)
         self.fs = fs
-        self.setMinimumHeight(150)
+        self.set_flex_height(150, 96)
         self.setMenuEnabled(False)
         self.setMouseEnabled(False, False)
         self.hideButtons()
@@ -54,6 +56,14 @@ class EEGPlot(pg.PlotWidget):
         self.setXRange(-self.WINDOW_SECONDS, 0, padding=0)
         # Chunked curves: a single 1 280-point antialiased stroke costs 20–90 ms per frame.
         self._glow = self._add_curve(n, pg.mkPen((0, 229, 255, 60), width=6))
+        # Performance mode's glow: one non-antialiased drawLines pass through every second
+        # point (~1.5 ms instead of ~3 ms; the crisp trace is drawn on top).  Its colour is
+        # pre-blended onto the plot background, so overlapping segment ends cannot stack up
+        # into a brighter line.
+        self._glow_simple = self._add_curve(n, pg.mkPen((7, 70, 90), width=5), pg.PlotCurveItem)
+        self._glow_simple.setSegmentedLineMode("on")
+        self._glow_simple.opts["antialias"] = False
+        self._glow_simple.setVisible(False)
         self._band = self._add_curve(n, pg.mkPen((255, 255, 255, 90), width=1.2, style=Qt.PenStyle.DashLine))
         # The trace pen is opaque, so pyqtgraph's segment mode (one drawLines call) has no
         # visible overlaps and is cheaper still.
@@ -77,6 +87,11 @@ class EEGPlot(pg.PlotWidget):
         self.addItem(curve)
         return curve
 
+    def set_simple_glow(self, on: bool) -> None:
+        """Switch between the full translucent glow and performance mode's single-pass one."""
+        self._glow.setVisible(not on)
+        self._glow_simple.setVisible(on)
+
     def set_band_overlay(self, band: np.ndarray) -> None:
         n = len(self._x)
         if len(band) >= n:
@@ -89,7 +104,12 @@ class EEGPlot(pg.PlotWidget):
             y = np.concatenate([np.zeros(n - len(y)), y])
         sec = snap.secondary
         self._trace.setData(self._x, y, pen=pg.mkPen(theme.qcolor(theme.lighten(sec, 0.25)), width=1.6))
-        self._glow.setData(self._x, y, pen=pg.mkPen(theme.qcolor(sec, 55), width=6))
+        if self._glow_simple.isVisible():
+            # 55/255 of the wave colour over the plot background, as one opaque colour.
+            glow = tuple(int(b + (c - b) * 55 / 255) for c, b in zip(sec, self.BACKGROUND))
+            self._glow_simple.setData(self._x[::2], y[::2], pen=pg.mkPen(glow, width=5))
+        else:
+            self._glow.setData(self._x, y, pen=pg.mkPen(theme.qcolor(sec, 55), width=6))
         self._band.setData(self._x, self._band_signal,
                            pen=pg.mkPen(theme.qcolor(theme.lighten(snap.primary, 0.6), 110), width=1.1,
                                         style=Qt.PenStyle.DashLine))

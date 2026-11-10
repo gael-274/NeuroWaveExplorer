@@ -20,9 +20,10 @@ from app.models.analysis import SpectrumResult
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import WAVES
 from app.ui import theme
+from app.ui.widgets import FlexHeight
 
 
-class SpectrumAnalyzer(QWidget):
+class SpectrumAnalyzer(FlexHeight, QWidget):
     N_BINS = 56
     F_MIN, F_MAX = 0.5, 100.0
     DB_MIN, DB_MAX = -25.0, 35.0
@@ -30,7 +31,7 @@ class SpectrumAnalyzer(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumHeight(140)
+        self.set_flex_height(140, 96)
         self._edges = np.geomspace(self.F_MIN, self.F_MAX, self.N_BINS + 1)
         self._centers = np.sqrt(self._edges[:-1] * self._edges[1:])
         self._band_of_bin = np.array([self._band_index(f) for f in self._centers])

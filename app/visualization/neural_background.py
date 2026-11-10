@@ -41,6 +41,8 @@ class NeuralBackground(QWidget):
         self._init_nodes()
         self._pulses: List[list] = []  # [i, j, progress, speed]
         self.quality = 1.0  # 0.35..1, lowered automatically on slow machines
+        # Performance mode (opt-in): thinner synapses without the faintest tier, half the dust.
+        self.performance_mode = False
         self._layer_cache: QPixmap | None = None
         self._sprites: dict = {}
         self._layer_key = None
@@ -150,12 +152,16 @@ class NeuralBackground(QWidget):
         self._cached_links = np.stack([ii, jj], axis=1) if len(ii) else np.empty((0, 2), dtype=int)
         strength = (1 - dd / self.LINK_DISTANCE) * np.minimum(self._age[ii], self._age[jj])
         buckets = np.digitize(strength, [0.2, 0.4, 0.6, 0.8])
-        for b in range(5):
+        perf = self.performance_mode
+        # Performance mode drops the faintest tier (alpha 10, about a third of all links)
+        # and strokes the rest thinner.  Pulses still spawn on every link.
+        for b in range(1 if perf else 0, 5):
             sel = buckets == b
             if not sel.any():
                 continue
             alpha = 10 + b * 18
-            p.setPen(QPen(theme.qcolor(theme.mix(prim, sec, 0.5), alpha), 0.8 + b * 0.15))
+            width = 0.5 + b * 0.1 if perf else 0.8 + b * 0.15
+            p.setPen(QPen(theme.qcolor(theme.mix(prim, sec, 0.5), alpha), width))
             lines = [QLineF(pts[i, 0], pts[i, 1], pts[j, 0], pts[j, 1]) for i, j in zip(ii[sel], jj[sel])]
             p.drawLines(lines)
 
@@ -194,7 +200,8 @@ class NeuralBackground(QWidget):
         # Ambient particles, grouped by twinkle level
         size = (snap.particle_size if snap else 3.5) * 0.55
         density = snap.particle_density if snap else 1.0
-        count = int(min(self.PARTICLE_COUNT, self.PARTICLE_COUNT * 0.45 * density) * self.quality)
+        count = int(min(self.PARTICLE_COUNT, self.PARTICLE_COUNT * 0.45 * density) * self.quality
+                    * (0.5 if perf else 1.0))
         pp = self._p_pos[:count] * np.array([w, h])
         twinkle = 0.5 + 0.5 * np.sin(self._p_phase[:count])
         dust = theme.lighten(sec, 0.3)

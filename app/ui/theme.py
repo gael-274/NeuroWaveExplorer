@@ -96,6 +96,7 @@ QPushButton#HudButton {
     background: rgba(255, 255, 255, 10); border: 1px solid rgba(120, 200, 255, 60);
     border-radius: 7px; padding: 5px 10px; color: #CFE6FF; font-weight: 600; letter-spacing: 0.5px;
 }
+QPushButton#HudButton[compact="true"] { padding: 5px 6px; letter-spacing: 0px; }
 QPushButton#HudButton:hover { background: rgba(80, 220, 255, 35); border-color: rgba(80, 220, 255, 170); }
 QPushButton#HudButton:checked { background: rgba(80, 220, 255, 55); border-color: rgba(120, 240, 255, 230); color: #FFFFFF; }
 QPushButton#HudButton:disabled { color: #50627F; border-color: rgba(255,255,255,20); }

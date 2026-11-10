@@ -16,16 +16,18 @@ from PyQt6.QtWidgets import QWidget
 
 from app.models.brain_state import BrainSnapshot
 from app.ui import theme
+from app.ui.widgets import FlexHeight
 from app.visualization.fastdraw import draw_dots
 
 
-class ActivityGauge(QWidget):
+class ActivityGauge(FlexHeight, QWidget):
     """270° radial gauge showing the simulated brain activity percentage."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumSize(130, 120)
+        self.setMinimumWidth(130)
+        self.set_flex_height(120, 84)
         self._value = 0.0
         self._snap: Optional[BrainSnapshot] = None
         self._spin = 0.0
@@ -82,7 +84,7 @@ class ActivityGauge(QWidget):
         p.end()
 
 
-class SignalStrength(QWidget):
+class SignalStrength(FlexHeight, QWidget):
     """Segmented signal-strength bars with RMS amplitude and SNR readouts."""
 
     SEGMENTS = 12
@@ -90,7 +92,7 @@ class SignalStrength(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumHeight(64)
+        self.set_flex_height(64, 46)
         self._level = 0.0
         self._rms = 0.0
         self._snr = 0.0
@@ -150,7 +152,7 @@ class SignalStrength(QWidget):
         p.end()
 
 
-class EnergyField(QWidget):
+class EnergyField(FlexHeight, QWidget):
     """Interference-pattern energy field driven by the band mixture."""
 
     COLS, ROWS = 30, 11
@@ -159,7 +161,7 @@ class EnergyField(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMinimumHeight(70)
+        self.set_flex_height(70, 44)
         self._t = 0.0
         self._snap: Optional[BrainSnapshot] = None
         gx, gy = np.meshgrid(np.linspace(0, 1, self.COLS), np.linspace(0, 1, self.ROWS))
