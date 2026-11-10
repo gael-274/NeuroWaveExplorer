@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QWidget
 
 from app.models.brain_state import BrainSnapshot
 from app.ui import theme
+from app.visualization.fastdraw import draw_dots
 
 
 class ActivityGauge(QWidget):
@@ -153,6 +154,7 @@ class EnergyField(QWidget):
     """Interference-pattern energy field driven by the band mixture."""
 
     COLS, ROWS = 30, 11
+    LEVELS = 12  # dots are drawn in this many size/colour groups
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -182,15 +184,11 @@ class EnergyField(QWidget):
             d = np.hypot((self._gx - sx) * w / h, self._gy - sy)
             field += np.sin(d * k - self._t * (2 + i * 0.7)) * (1 / (1 + d * 2))
         field = (field - field.min()) / (np.ptp(field) + 1e-6)
-        prim, sec = snap.primary, snap.secondary
-        p.setPen(Qt.PenStyle.NoPen)
+        prim, light = snap.primary, theme.lighten(snap.secondary, 0.4)
         mx, my = 6, 6
-        for x, y, v in zip(self._gx, self._gy, field):
-            px, py = mx + x * (w - 2 * mx), my + y * (h - 2 * my)
-            r = 0.6 + v * 3.2
-            col = theme.mix(prim, theme.lighten(sec, 0.4), v)
-            p.setBrush(theme.qcolor(col, 30 + 200 * v ** 1.5))
-            p.drawEllipse(QPointF(px, py), r, r)
+        draw_dots(p, mx + self._gx * (w - 2 * mx), my + self._gy * (h - 2 * my), field, self.LEVELS,
+                  lambda v: (theme.qcolor(theme.mix(prim, light, v), 30 + 200 * v ** 1.5), 0.6 + v * 3.2))
+        sec = snap.secondary
         glow = QRadialGradient(QPointF(w / 2, h / 2), w / 2)
         glow.setColorAt(0, theme.qcolor(sec, 40 * snap.pulse))
         glow.setColorAt(1, QColor(0, 0, 0, 0))

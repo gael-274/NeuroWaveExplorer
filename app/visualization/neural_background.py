@@ -23,12 +23,14 @@ from PyQt6.QtWidgets import QWidget
 
 from app.models.brain_state import BrainSnapshot
 from app.ui import theme
+from app.visualization.fastdraw import draw_dots, to_polygon
 
 
 class NeuralBackground(QWidget):
     NODE_COUNT = 78
     PARTICLE_COUNT = 110
     LINK_DISTANCE = 165.0
+    HALO_SPRITE_R = 40.0  # firing halos reach ~38 px; the sprite is scaled down to size
 
     def __init__(self, parent=None, seed: int = 3) -> None:
         super().__init__(parent)
@@ -40,6 +42,7 @@ class NeuralBackground(QWidget):
         self._pulses: List[list] = []  # [i, j, progress, speed]
         self.quality = 1.0  # 0.35..1, lowered automatically on slow machines
         self._layer_cache: QPixmap | None = None
+        self._sprites: dict = {}
         self._layer_key = None
 
     # ------------------------------------------------------------------ setup
@@ -154,44 +157,73 @@ class NeuralBackground(QWidget):
             lines = [QLineF(pts[i, 0], pts[i, 1], pts[j, 0], pts[j, 1]) for i, j in zip(ii[sel], jj[sel])]
             p.drawLines(lines)
 
-        # Action potentials travelling along synapses
-        p.setPen(Qt.PenStyle.NoPen)
-        head = theme.qcolor(theme.lighten(sec, 0.55), 230)
-        for i, j, prog, _ in self._pulses:
-            x = pts[i, 0] + (pts[j, 0] - pts[i, 0]) * prog
-            y = pts[i, 1] + (pts[j, 1] - pts[i, 1]) * prog
-            g = QRadialGradient(QPointF(x, y), 9)
-            g.setColorAt(0, head)
-            g.setColorAt(1, theme.qcolor(sec, 0))
-            p.setBrush(g)
-            p.drawEllipse(QPointF(x, y), 9, 9)
+        # Action potentials travelling along synapses (one cached glow sprite each)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if self._pulses:
+            head = self._sprite("pulse", theme.lighten(sec, 0.55), 230, sec, 9)
+            arr = np.array(self._pulses)
+            i, j, prog = arr[:, 0].astype(int), arr[:, 1].astype(int), arr[:, 2]
+            hx = pts[i, 0] + (pts[j, 0] - pts[i, 0]) * prog
+            hy = pts[i, 1] + (pts[j, 1] - pts[i, 1]) * prog
+            for x, y in zip(hx, hy):
+                p.drawPixmap(QRectF(x - 9, y - 9, 18, 18), head, QRectF(head.rect()))
 
-        # Neurons
-        for k in range(len(pts)):
-            age = self._age[k]
-            fire = self._fire[k]
-            r = (1.6 + 2.4 * age) * (1 + fire * 0.9)
-            x, y = pts[k]
-            if fire > 0.05:
-                g = QRadialGradient(QPointF(x, y), r * 5)
-                g.setColorAt(0, theme.qcolor(theme.lighten(sec, 0.4), 140 * fire))
-                g.setColorAt(1, theme.qcolor(sec, 0))
-                p.setBrush(g)
-                p.drawEllipse(QPointF(x, y), r * 5, r * 5)
-            p.setBrush(theme.qcolor(theme.lighten(prim, 0.35 + 0.5 * fire), 90 + 140 * age))
-            p.drawEllipse(QPointF(x, y), r, r)
+        # Neurons: firing halos from a sprite, cores batched by (age, fire) level.
+        fire_q = np.round(self._fire * 4) / 4
+        age_q = np.round(self._age * 6) / 6
+        radius = (1.6 + 2.4 * age_q) * (1 + fire_q * 0.9)
+        firing = np.nonzero(self._fire > 0.05)[0]
+        if len(firing):
+            halo = self._sprite("halo", theme.lighten(sec, 0.4), 255, sec, self.HALO_SPRITE_R)
+            for k in firing:
+                hr = (1.6 + 2.4 * self._age[k]) * (1 + self._fire[k] * 0.9) * 5
+                p.setOpacity(min(1.0, 140 * self._fire[k] / 255))
+                p.drawPixmap(QRectF(pts[k, 0] - hr, pts[k, 1] - hr, 2 * hr, 2 * hr), halo, QRectF(halo.rect()))
+            p.setOpacity(1.0)
+        pen = QPen()
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        for a, f in set(zip(age_q.tolist(), fire_q.tolist())):
+            sel = (age_q == a) & (fire_q == f)
+            pen.setColor(theme.qcolor(theme.lighten(prim, 0.35 + 0.5 * f), 90 + 140 * a))
+            pen.setWidthF(2 * float(radius[sel][0]))
+            p.setPen(pen)
+            p.drawPoints(to_polygon(pts[sel, 0], pts[sel, 1]))
 
-        # Ambient particles
+        # Ambient particles, grouped by twinkle level
         size = (snap.particle_size if snap else 3.5) * 0.55
         density = snap.particle_density if snap else 1.0
         count = int(min(self.PARTICLE_COUNT, self.PARTICLE_COUNT * 0.45 * density) * self.quality)
         pp = self._p_pos[:count] * np.array([w, h])
         twinkle = 0.5 + 0.5 * np.sin(self._p_phase[:count])
-        for (x, y), tw in zip(pp, twinkle):
-            p.setBrush(theme.qcolor(theme.lighten(sec, 0.3), 25 + 70 * tw))
-            p.drawEllipse(QPointF(x, y), size * (0.6 + tw * 0.6), size * (0.6 + tw * 0.6))
+        dust = theme.lighten(sec, 0.3)
+        draw_dots(p, pp[:, 0], pp[:, 1], twinkle, 8,
+                  lambda tw: (theme.qcolor(dust, 25 + 70 * tw), size * (0.6 + tw * 0.6)))
 
         p.end()
+
+    def _sprite(self, name: str, center, center_alpha: float, edge, radius: float) -> QPixmap:
+        """Radial glow (``center`` → transparent ``edge``) cached per colour, drawn as a blit."""
+        dpr = self.devicePixelRatioF()
+        key = (name, dpr, radius, tuple(int(c) // 3 for c in center), tuple(int(c) // 3 for c in edge))
+        pm = self._sprites.get(key)
+        if pm is None:
+            if len(self._sprites) > 64:  # colours drift during transitions
+                self._sprites.clear()
+            size = math.ceil(2 * radius * dpr)
+            pm = QPixmap(size, size)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(QColor(0, 0, 0, 0))
+            sp = QPainter(pm)
+            sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            g = QRadialGradient(QPointF(radius, radius), radius)
+            g.setColorAt(0, theme.qcolor(center, center_alpha))
+            g.setColorAt(1, theme.qcolor(edge, 0))
+            sp.setPen(Qt.PenStyle.NoPen)
+            sp.setBrush(g)
+            sp.drawEllipse(QPointF(radius, radius), radius, radius)
+            sp.end()
+            self._sprites[key] = pm
+        return pm
 
     # ------------------------------------------------------------------ cached layers
     def _static_layer(self, w: int, h: int, prim, sec, glow: float) -> QPixmap:

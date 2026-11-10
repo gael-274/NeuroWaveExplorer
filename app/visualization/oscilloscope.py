@@ -16,12 +16,13 @@ from typing import Deque, Optional
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QWidget
 from scipy.interpolate import CubicSpline
 
 from app.models.brain_state import BrainSnapshot
 from app.ui import theme
+from app.visualization.fastdraw import draw_polyline
 
 
 class Oscilloscope(QWidget):
@@ -41,6 +42,8 @@ class Oscilloscope(QWidget):
         self._timebase = 0.3
         self._scale = 40.0
         self._frame = 0
+        self._screen: Optional[QPixmap] = None
+        self._screen_key = None
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
@@ -91,15 +94,9 @@ class Oscilloscope(QWidget):
         y = CubicSpline(t, seg)(tt) / self._scale
         return np.column_stack([np.linspace(-1, 1, self.TRACE_POINTS), y])
 
-    def paintEvent(self, _e) -> None:
-        if self._snap is None:
-            return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = self.width(), self.height()
-        r = QRectF(6, 6, w - 12, h - 26)
-        sec = self._snap.secondary
-
+    @staticmethod
+    def _render_screen(p: QPainter, r: QRectF, sec) -> None:
+        """Dark screen, 10×8 graticule, centre axes and coloured bezel."""
         p.fillRect(r, QColor(0, 0, 0, 70))
         p.setPen(QPen(QColor(255, 255, 255, 14), 1))
         for i in range(1, 10):
@@ -115,19 +112,41 @@ class Oscilloscope(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(r)
 
+    def paintEvent(self, _e) -> None:
+        if self._snap is None:
+            return
+        w, h = self.width(), self.height()
+        r = QRectF(6, 6, w - 12, h - 26)
+        sec = self._snap.secondary
+
+        # The screen and graticule only change with size and colour: cached.
+        dpr = self.devicePixelRatioF()
+        key = (w, h, dpr, tuple(int(c) // 3 for c in sec))
+        if self._screen is None or self._screen_key != key:
+            self._screen = QPixmap(int(w * dpr), int(h * dpr))
+            self._screen.setDevicePixelRatio(dpr)
+            self._screen.fill(QColor(0, 0, 0, 0))
+            sp = QPainter(self._screen)
+            sp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._render_screen(sp, r, sec)
+            sp.end()
+            self._screen_key = key
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._screen)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
         cx, cy = r.center().x(), r.center().y()
         sx, sy = r.width() / 2 * 0.96, r.height() / 2 * 0.9
         traces = list(self._traces)
         for k, tr in enumerate(traces):
             age = (k + 1) / len(traces)
-            poly = QPolygonF([QPointF(cx + x * sx, cy - y * sy) for x, y in tr])
+            px, py = cx + tr[:, 0] * sx, cy - tr[:, 1] * sy
             if k == len(traces) - 1:
-                p.setPen(QPen(theme.qcolor(sec, 60), 4))
-                p.drawPolyline(poly)
-                p.setPen(QPen(theme.qcolor(theme.lighten(sec, 0.55), 250), 1.6))
+                draw_polyline(p, px, py, QPen(theme.qcolor(sec, 60), 4))
+                pen = QPen(theme.qcolor(theme.lighten(sec, 0.55), 250), 1.6)
             else:
-                p.setPen(QPen(theme.qcolor(sec, 70 * age ** 2), 1.2))
-            p.drawPolyline(poly)
+                pen = QPen(theme.qcolor(sec, 70 * age ** 2), 1.2)
+            draw_polyline(p, px, py, pen)
 
         p.setFont(theme.mono_font(7.5, QFont.Weight.Bold))
         p.setPen(theme.TEXT_DIM)

@@ -16,10 +16,12 @@ from PyQt6.QtGui import QFont
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import WAVES
 from app.ui import theme
+from app.visualization.fastdraw import ChunkedCurveItem
 
 
 class EEGPlot(pg.PlotWidget):
     WINDOW_SECONDS = 5.0
+    RANGE_STEP = 0.03  # re-apply the auto-scaled Y range only after a 3 % change
 
     def __init__(self, fs: int, parent=None) -> None:
         # An opaque background lets Qt skip repainting the translucent widgets
@@ -41,16 +43,24 @@ class EEGPlot(pg.PlotWidget):
             ax.setPen(axis_pen)
             ax.setTextPen(pg.mkPen(color=(130, 152, 186)))
             ax.setStyle(tickFont=theme.mono_font(7.5))
+            # The axes also draw the grid across the whole plot, so they repaint with
+            # every curve update.  Cache them as pixmaps; pyqtgraph invalidates the
+            # cache when the range or size changes.
+            ax.setCacheMode(pg.QtWidgets.QGraphicsItem.CacheMode.DeviceCoordinateCache)
         item.setLabel("left", "µV", color="#8298BA")
         item.setLabel("bottom", "time (s)", color="#8298BA")
         n = int(self.WINDOW_SECONDS * fs)
         self._x = np.linspace(-self.WINDOW_SECONDS, 0, n)
         self.setXRange(-self.WINDOW_SECONDS, 0, padding=0)
-        self._glow = self.plot(self._x, np.zeros(n), pen=pg.mkPen((0, 229, 255, 60), width=6))
-        self._band = self.plot(self._x, np.zeros(n), pen=pg.mkPen((255, 255, 255, 90), width=1.2,
-                                                                  style=Qt.PenStyle.DashLine))
-        self._trace = self.plot(self._x, np.zeros(n), pen=pg.mkPen((0, 229, 255), width=1.6))
+        # Chunked curves: a single 1 280-point antialiased stroke costs 20–90 ms per frame.
+        self._glow = self._add_curve(n, pg.mkPen((0, 229, 255, 60), width=6))
+        self._band = self._add_curve(n, pg.mkPen((255, 255, 255, 90), width=1.2, style=Qt.PenStyle.DashLine))
+        # The trace pen is opaque, so pyqtgraph's segment mode (one drawLines call) has no
+        # visible overlaps and is cheaper still.
+        self._trace = self._add_curve(n, pg.mkPen((0, 229, 255), width=1.6), pg.PlotCurveItem)
+        self._trace.setSegmentedLineMode("on")
         self._yr = 60.0
+        self._yr_shown = self._yr
         self.setYRange(-self._yr, self._yr, padding=0)
 
         self._label = pg.TextItem(anchor=(1, 0))
@@ -61,6 +71,11 @@ class EEGPlot(pg.PlotWidget):
         self.addItem(self._sublabel, ignoreBounds=True)
         self._band_signal = np.zeros(n)
         self.dominant_hz = 0.0
+
+    def _add_curve(self, n: int, pen, kind: type = ChunkedCurveItem) -> pg.PlotCurveItem:
+        curve = kind(self._x, np.zeros(n), pen=pen, skipFiniteCheck=True)
+        self.addItem(curve)
+        return curve
 
     def set_band_overlay(self, band: np.ndarray) -> None:
         n = len(self._x)
@@ -81,12 +96,17 @@ class EEGPlot(pg.PlotWidget):
         # Smooth auto-scaling
         peak = max(8.0, float(np.percentile(np.abs(y), 99)) * 1.25)
         self._yr += (peak - self._yr) * 0.05
-        self.setYRange(-self._yr, self._yr, padding=0)
+        # A range change makes both axes regenerate their tick pictures, so only
+        # apply it once the eased scale has moved by a visible amount.
+        if abs(self._yr - self._yr_shown) > self._yr_shown * self.RANGE_STEP:
+            self._yr_shown = self._yr
+            self.setYRange(-self._yr_shown, self._yr_shown, padding=0)
+        yr = self._yr_shown
 
         target = WAVES[snap.target_index]
         self.dominant_hz += (dominant_hz - self.dominant_hz) * 0.15
         self._label.setText(f"{self.dominant_hz:5.1f} Hz", color=theme.qcolor(theme.lighten(sec, 0.3)))
-        self._label.setPos(-0.08, self._yr * 0.98)
+        self._label.setPos(-0.08, yr * 0.98)
         self._sublabel.setText(f"{target.symbol} {target.name}  ·  band {target.range_label}  ·  "
                                f"dashed = isolated {target.name.lower()} component")
-        self._sublabel.setPos(-0.08, self._yr * 0.98 - self._yr * 0.36)
+        self._sublabel.setPos(-0.08, yr * 0.98 - yr * 0.36)

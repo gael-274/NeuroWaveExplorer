@@ -108,6 +108,17 @@ class GradientTitle(QWidget):
         self._since = 0.0
         self.setMinimumHeight(64)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        font = theme.ui_font(19, QFont.Weight.Black)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.5)
+        self._path = QPainterPath()
+        self._path.addText(QPointF(2, 32), font, self._text)
+        # The window repaints every frame, so both layers are cached: the glow and
+        # subtitle change only with the palette, the gradient fill at ~20 Hz.
+        self._base: Optional[QPixmap] = None
+        self._base_key = None
+        self._fill: Optional[QPixmap] = None
+        self._fill_key = None
+        self._fill_phase = 0.0
 
     def advance(self, dt: float, primary, secondary) -> None:
         self._phase = (self._phase + dt * 0.25) % 1.0
@@ -115,32 +126,56 @@ class GradientTitle(QWidget):
         self._since += dt
         if self._since >= 1 / 20:      # the slow gradient drift needs only ~20 FPS
             self._since = 0.0
+            self._fill_phase = self._phase
             self.update()
 
+    def _pixmap(self) -> QPixmap:
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(QColor(0, 0, 0, 0))
+        return pm
+
     def paintEvent(self, _event) -> None:
+        size = (self.width(), self.height(), self.devicePixelRatioF())
+        base_key = size + (tuple(int(c) // 3 for c in self._secondary),)
+        if self._base is None or self._base_key != base_key:
+            self._base, self._base_key = self._pixmap(), base_key
+            bp = QPainter(self._base)
+            self._render_base(bp)
+            bp.end()
+        fill_key = size + (self._fill_phase, tuple(int(c) // 3 for c in (*self._primary, *self._secondary)))
+        if self._fill is None or self._fill_key != fill_key:
+            self._fill, self._fill_key = self._pixmap(), fill_key
+            fp = QPainter(self._fill)
+            self._render_fill(fp)
+            fp.end()
         p = QPainter(self)
+        p.drawPixmap(0, 0, self._base)
+        p.drawPixmap(0, 0, self._fill)
+        p.end()
+
+    def _render_fill(self, p: QPainter) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w = self.width()
-        font = theme.ui_font(19, QFont.Weight.Black)
-        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.5)
-        path = QPainterPath()
-        path.addText(QPointF(2, 32), font, self._text)
-
         grad = QLinearGradient(QPointF(0, 0), QPointF(w, 0))
-        shift = self._phase
+        shift = self._fill_phase
         grad.setSpread(QLinearGradient.Spread.ReflectSpread)
         grad.setColorAt(0.0, theme.qcolor(theme.lighten(self._primary, 0.15)))
         grad.setColorAt(0.5, theme.qcolor(theme.lighten(self._secondary, 0.35)))
         grad.setColorAt(1.0, theme.qcolor(theme.lighten(self._primary, 0.05)))
         grad.setStart(QPointF(-w * shift, 0))
         grad.setFinalStop(QPointF(w * (1 - shift), 0))
+        p.fillPath(self._path, QBrush(grad))
 
+    def _render_base(self, p: QPainter) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w = self.width()
         # Glow pass
         for width, alpha in ((5, 26),):
             p.setPen(QPen(theme.qcolor(self._secondary, alpha), width, Qt.PenStyle.SolidLine,
                           Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.drawPath(path)
-        p.fillPath(path, QBrush(grad))
+            p.drawPath(self._path)
 
         if self._subtitle:
             sub = theme.ui_font(7.5, QFont.Weight.DemiBold)
@@ -148,7 +183,6 @@ class GradientTitle(QWidget):
             p.setFont(sub)
             p.setPen(theme.TEXT_DIM)
             p.drawText(QRectF(2, 40, w, 18), Qt.AlignmentFlag.AlignLeft, self._subtitle.upper())
-        p.end()
 
 
 class WaveButton(QWidget):
@@ -167,6 +201,8 @@ class WaveButton(QWidget):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setToolTip(f"{wave.name} waves · {wave.range_label} · press {wave.key}")
+        self._body: Optional[QPixmap] = None  # everything except the moving mini waveform
+        self._body_key = None
 
     def set_active(self, active: bool) -> None:
         self._active = active
@@ -190,11 +226,43 @@ class WaveButton(QWidget):
             self.clicked.emit(self.wave.index)
 
     def paintEvent(self, _event) -> None:
+        # The body only changes with the hover/active glow, which settles quickly,
+        # so it is cached; only the mini waveform is drawn every frame.
+        dpr = self.devicePixelRatioF()
+        g = round(self._glow, 2)
+        key = (self.width(), self.height(), dpr, g)
+        if self._body is None or self._body_key != key:
+            self._body = QPixmap(int(self.width() * dpr), int(self.height() * dpr))
+            self._body.setDevicePixelRatio(dpr)
+            self._body.fill(QColor(0, 0, 0, 0))
+            bp = QPainter(self._body)
+            self._render_body(bp, g)
+            bp.end()
+            self._body_key = key
         p = QPainter(self)
+        p.drawPixmap(0, 0, self._body)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
+
+        # Mini waveform preview
+        wx0, wx1 = r.right() - 96, r.right() - 36
+        cy = r.center().y()
+        wave_path = QPainterPath()
+        cycles = 1.0 + self.wave.index * 1.1
+        for i in range(41):
+            t = i / 40
+            y = cy + math.sin(t * cycles * 2 * math.pi + self._phase) * 7
+            pt = QPointF(wx0 + (wx1 - wx0) * t, y)
+            wave_path.moveTo(pt) if i == 0 else wave_path.lineTo(pt)
+        p.setPen(QPen(theme.qcolor(self.wave.secondary_rgb, 90 + 165 * g), 1.4))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(wave_path)
+        p.end()
+
+    def _render_body(self, p: QPainter, g: float) -> None:
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(1, 1, -1, -1)
         prim, sec = self.wave.primary_rgb, self.wave.secondary_rgb
-        g = self._glow
         path = QPainterPath()
         path.addRoundedRect(r, 10, 10)
         bg = QLinearGradient(r.topLeft(), r.topRight())
@@ -226,21 +294,8 @@ class WaveButton(QWidget):
         p.setFont(theme.mono_font(8))
         p.drawText(QRectF(x, r.top() + 26, 160, 18), Qt.AlignmentFlag.AlignLeft, self.wave.range_label)
 
-        # Mini waveform preview
-        wx0, wx1 = r.right() - 96, r.right() - 36
-        cy = r.center().y()
-        wave_path = QPainterPath()
-        cycles = 1.0 + self.wave.index * 1.1
-        for i in range(41):
-            t = i / 40
-            y = cy + math.sin(t * cycles * 2 * math.pi + self._phase) * 7
-            pt = QPointF(wx0 + (wx1 - wx0) * t, y)
-            wave_path.moveTo(pt) if i == 0 else wave_path.lineTo(pt)
-        p.setPen(QPen(theme.qcolor(sec, 90 + 165 * g), 1.4))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawPath(wave_path)
-
         # Key badge
+        cy = r.center().y()
         key_r = QRectF(r.right() - 28, cy - 11, 22, 22)
         p.setPen(QPen(theme.qcolor(sec, 120 + 120 * g), 1))
         p.setBrush(QColor(0, 0, 0, 70))
@@ -248,7 +303,6 @@ class WaveButton(QWidget):
         p.setPen(theme.TEXT)
         p.setFont(theme.mono_font(9, QFont.Weight.Bold))
         p.drawText(key_r, Qt.AlignmentFlag.AlignCenter, self.wave.key)
-        p.end()
 
 
 class AnimatedBar(QWidget):

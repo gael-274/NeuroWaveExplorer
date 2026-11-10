@@ -22,7 +22,7 @@ the VR mode.
 from __future__ import annotations
 
 import math
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import numpy as np
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import QWidget
 from app.models.brain_state import BrainSnapshot
 from app.models.brainwave import WAVES
 from app.ui import theme
+from app.visualization.fastdraw import draw_dots
 
 
 def _build_cerebrum() -> QPainterPath:
@@ -145,6 +146,7 @@ class BrainWidget(QWidget):
         self._detail_cache: Optional[QPixmap] = None
         self._detail_key = None
         self._detail_rect = self._cerebrum.boundingRect().adjusted(-0.03, -0.03, 0.03, 0.03)
+        self._layers: dict = {}  # name -> (key, rect, pixmap): palette-only layers, see _layer()
         self.quality = 1.0  # 0.35..1, lowered automatically on slow machines
         self.caption = ""
         self.fps = 0.0
@@ -275,7 +277,7 @@ class BrainWidget(QWidget):
 
         p.save()
         p.setTransform(xf)
-        self._paint_brain_body(p, snap, scale, self._detail_pixmap(radius * 0.78))
+        self._paint_brain_body(p, snap, scale, radius * 0.78)
         p.restore()
 
         self._paint_particles(p, xf, snap)
@@ -316,11 +318,39 @@ class BrainWidget(QWidget):
         self._detail_cache, self._detail_key = pm, key
         return pm
 
-    def _paint_brain_body(self, p: QPainter, snap: BrainSnapshot, scale: float, detail: QPixmap) -> None:
-        prim, sec = snap.primary, snap.secondary
-        pulse = snap.pulse
-        px = 1.0 / scale  # one pixel in normalised units
+    def _layer(self, name: str, base_scale: float, colors: tuple, margin_px: float,
+               bounds: QRectF, render) -> Tuple[QRectF, QPixmap]:
+        """A layer that depends only on the palette, rendered once and cached as a pixmap.
 
+        ``render(painter, px)`` draws in normalised brain coordinates (``px`` is one
+        pixel).  The cache is keyed on size and on colours quantised like
+        ``NeuralBackground._static_layer``, so it is only rebuilt during state
+        transitions.  The per-frame pulse scale is applied when the pixmap is drawn.
+        """
+        dpr = self.devicePixelRatioF()
+        s = max(1, int(base_scale))
+        key = (s, dpr, self.eye_offset, tuple(tuple(int(c) // 3 for c in rgb) for rgb in colors))
+        hit = self._layers.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1], hit[2]
+        m = margin_px / s
+        rect = bounds.adjusted(-m, -m, m, m)
+        pm = QPixmap(math.ceil(rect.width() * s * dpr), math.ceil(rect.height() * s * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(QColor(0, 0, 0, 0))
+        lp = QPainter(pm)
+        lp.setRenderHint(QPainter.RenderHint.Antialiasing)
+        lp.scale(s, s)
+        lp.translate(-rect.left(), -rect.top())
+        render(lp, 1.0 / s)
+        lp.end()
+        # Exact target rect for the pixmap's (rounded-up) pixel size.
+        rect = QRectF(rect.left(), rect.top(), pm.width() / dpr / s, pm.height() / dpr / s)
+        self._layers[name] = (key, rect, pm)
+        return rect, pm
+
+    def _render_under(self, p: QPainter, px: float, prim, sec) -> None:
+        """Depth copy, brain stem and foliated cerebellum (everything behind the cortex)."""
         # Depth layer: faint offset copy creates volume (and parallax for VR).
         p.save()
         p.translate(-self.eye_offset * 0.15 * px, 0.025)
@@ -343,6 +373,20 @@ class BrainWidget(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawPath(self._folia)
         p.restore()
+
+    def _paint_brain_body(self, p: QPainter, snap: BrainSnapshot, scale: float, base_scale: float) -> None:
+        prim, sec = snap.primary, snap.secondary
+        pulse = snap.pulse
+        px = 1.0 / scale  # one pixel in normalised units
+        detail = self._detail_pixmap(base_scale)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        # Depth layer, cerebellum and stem only change with the palette: cached.
+        under_bounds = (self._cerebrum.boundingRect().translated(0, 0.025)
+                        .united(self._stem.boundingRect()).united(self._cerebellum.boundingRect()))
+        rect, pm = self._layer("under", base_scale, (prim, sec), 4 + abs(self.eye_offset), under_bounds,
+                               lambda lp, lpx: self._render_under(lp, lpx, prim, sec))
+        p.drawPixmap(rect, pm, QRectF(pm.rect()))
 
         # Cerebrum volume shading
         body = QRadialGradient(QPointF(0.15, -0.35), 1.25)
@@ -385,11 +429,16 @@ class BrainWidget(QWidget):
         p.drawEllipse(QPointF(0.2, -0.5), 0.6, 0.35)
         p.restore()
 
-        # Rim light / holographic outline
-        for width, alpha in ((7 * px, 35 + 50 * snap.glow * pulse), (2.2 * px, 210)):
-            p.setPen(QPen(theme.qcolor(theme.lighten(sec, 0.3), alpha), width))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawPath(self._cerebrum)
+        # Rim light / holographic outline: cached strokes.  The wide halo is stored
+        # opaque and its pulsing alpha is applied as the pixmap's opacity.
+        rim = theme.lighten(sec, 0.3)
+        for name, width, alpha in (("halo", 7.0, 35 + 50 * snap.glow * pulse), ("rim", 2.2, 255)):
+            rect, pm = self._layer(name, base_scale, (rim,), width, self._cerebrum.boundingRect(),
+                                   lambda lp, lpx, w=width, a=(255 if name == "halo" else 210):
+                                   self._stroke_cerebrum(lp, w * lpx, theme.qcolor(rim, a)))
+            p.setOpacity(min(1.0, alpha / 255))
+            p.drawPixmap(rect, pm, QRectF(pm.rect()))
+        p.setOpacity(1.0)
 
         # Electric arcs
         for pts, life in self._arcs:
@@ -401,6 +450,11 @@ class BrainWidget(QWidget):
             p.drawPath(path)
             p.setPen(QPen(QColor(255, 255, 255, int(240 * a)), 1.4 * px))
             p.drawPath(path)
+
+    def _stroke_cerebrum(self, p: QPainter, width: float, color: QColor) -> None:
+        p.setPen(QPen(color, width))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(self._cerebrum)
 
     def _paint_particles(self, p: QPainter, xf: QTransform, snap: BrainSnapshot) -> None:
         if not len(self._particles):
@@ -415,17 +469,8 @@ class BrainWidget(QWidget):
         # Map to pixels in one vectorised step (affine transform).
         px = xf.m11() * pts[:, 0] + xf.m21() * pts[:, 1] + xf.dx() + parallax
         py = xf.m12() * pts[:, 0] + xf.m22() * pts[:, 1] + xf.dy()
-        # Bucket by fade level so the brush changes only a few times per frame.
-        buckets = np.minimum((k * 6).astype(int), 5)
-        for b in range(6):
-            sel = np.nonzero(buckets == b)[0]
-            if not len(sel):
-                continue
-            level = (b + 0.5) / 6
-            p.setBrush(theme.qcolor(color, 200 * level))
-            r = size * (0.4 + 0.8 * level)
-            for i in sel:
-                p.drawEllipse(QPointF(px[i], py[i]), r, r)
+        # Bucket by fade level: one batched draw call per level.
+        draw_dots(p, px, py, k, 6, lambda level: (theme.qcolor(color, 200 * level), size * (0.4 + 0.8 * level)))
 
     def _paint_hud(self, p: QPainter, cx: float, cy: float, radius: float, snap: BrainSnapshot) -> None:
         sec = snap.secondary

@@ -13,7 +13,7 @@ from typing import Optional
 
 import numpy as np
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen
+from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QWidget
 
 from app.models.analysis import SpectrumResult
@@ -39,6 +39,8 @@ class SpectrumAnalyzer(QWidget):
         self._peak = np.zeros(self.N_BINS)
         self._snap: Optional[BrainSnapshot] = None
         self.dominant_hz = 0.0
+        self._grid: Optional[QPixmap] = None  # dB grid, band regions and labels
+        self._grid_key = None
 
     @staticmethod
     def _band_index(freq: float) -> int:
@@ -75,15 +77,36 @@ class SpectrumAnalyzer(QWidget):
     def _x_of(self, freq: float, left: float, width: float) -> float:
         return left + width * (math.log(freq / self.F_MIN) / math.log(self.F_MAX / self.F_MIN))
 
+    LEFT, RIGHT, TOP, BOTTOM = 34, 8, 6, 30
+
     def paintEvent(self, _e) -> None:
         if self._snap is None:
             return
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        left, right, top, bottom = 34, 8, 6, 30
+
+        # Grid, band regions and text only change with size and the band mix
+        # (i.e. during transitions), so they are cached as one pixmap.
+        dpr = self.devicePixelRatioF()
+        weights = tuple(round(float(x), 2) for x in self._snap.weights)
+        key = (w, h, dpr, weights)
+        if self._grid is None or self._grid_key != key:
+            self._grid = QPixmap(int(w * dpr), int(h * dpr))
+            self._grid.setDevicePixelRatio(dpr)
+            self._grid.fill(QColor(0, 0, 0, 0))
+            gp = QPainter(self._grid)
+            gp.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._render_grid(gp, w, h, weights)
+            gp.end()
+            self._grid_key = key
+        p = QPainter(self)
+        p.drawPixmap(0, 0, self._grid)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._paint_bars(p, w, h)
+        p.end()
+
+    def _render_grid(self, p: QPainter, w: int, h: int, weights) -> None:
+        left, right, top, bottom = self.LEFT, self.RIGHT, self.TOP, self.BOTTOM
         pw, ph = w - left - right, h - top - bottom
-        snap = self._snap
 
         # dB grid
         p.setFont(theme.mono_font(7))
@@ -98,7 +121,7 @@ class SpectrumAnalyzer(QWidget):
         for wv in WAVES:
             x0 = self._x_of(max(wv.low_hz, self.F_MIN), left, pw)
             x1 = self._x_of(min(wv.high_hz, self.F_MAX), left, pw)
-            active = snap.weights[wv.index]
+            active = weights[wv.index]
             p.fillRect(QRectF(x0, top, x1 - x0, ph), theme.qcolor(wv.primary_rgb, 10 + 40 * active))
             p.setPen(QPen(QColor(255, 255, 255, 25), 1, Qt.PenStyle.DotLine))
             p.drawLine(QPointF(x0, top), QPointF(x0, top + ph))
@@ -113,6 +136,10 @@ class SpectrumAnalyzer(QWidget):
         for f in (1, 2, 4, 8, 12, 20, 30, 50, 100):
             x = self._x_of(f, left, pw)
             p.drawText(QRectF(x - 14, h - 14, 28, 12), Qt.AlignmentFlag.AlignCenter, f"{f}")
+
+    def _paint_bars(self, p: QPainter, w: int, h: int) -> None:
+        left, right, top, bottom = self.LEFT, self.RIGHT, self.TOP, self.BOTTOM
+        pw, ph = w - left - right, h - top - bottom
 
         # Bars
         bar_w = pw / self.N_BINS
@@ -139,4 +166,3 @@ class SpectrumAnalyzer(QWidget):
             p.setFont(theme.mono_font(7.5, QFont.Weight.Bold))
             p.setPen(QColor(255, 255, 255, 220))
             p.drawText(QRectF(x + 4, top, 90, 14), Qt.AlignmentFlag.AlignLeft, f"peak {self.dominant_hz:.1f} Hz")
-        p.end()
