@@ -24,6 +24,7 @@ class EEGPlot(FlexHeight, pg.PlotWidget):
     WINDOW_SECONDS = 5.0
     RANGE_STEP = 0.03  # re-apply the auto-scaled Y range only after a 3 % change
     BACKGROUND = (7, 12, 26)
+    LABEL_GAP_PX = 2  # space between the frequency label and its sub-label
 
     def __init__(self, fs: int, parent=None) -> None:
         # An opaque background lets Qt skip repainting the translucent widgets
@@ -79,6 +80,9 @@ class EEGPlot(FlexHeight, pg.PlotWidget):
         self._sublabel = pg.TextItem(anchor=(1, 0), color=(130, 152, 186))
         self._sublabel.setFont(theme.mono_font(8))
         self.addItem(self._sublabel, ignoreBounds=True)
+        # The labels' pixel-to-µV conversion changes when the plot is resized, so re-place
+        # them right away rather than waiting for the next frame.
+        item.getViewBox().sigResized.connect(self._place_labels)
         self._band_signal = np.zeros(n)
         self.dominant_hz = 0.0
 
@@ -121,12 +125,31 @@ class EEGPlot(FlexHeight, pg.PlotWidget):
         if abs(self._yr - self._yr_shown) > self._yr_shown * self.RANGE_STEP:
             self._yr_shown = self._yr
             self.setYRange(-self._yr_shown, self._yr_shown, padding=0)
-        yr = self._yr_shown
 
         target = WAVES[snap.target_index]
         self.dominant_hz += (dominant_hz - self.dominant_hz) * 0.15
         self._label.setText(f"{self.dominant_hz:5.1f} Hz", color=theme.qcolor(theme.lighten(sec, 0.3)))
-        self._label.setPos(-0.08, yr * 0.98)
         self._sublabel.setText(f"{target.symbol} {target.name}  ·  band {target.range_label}  ·  "
                                f"dashed = isolated {target.name.lower()} component")
-        self._sublabel.setPos(-0.08, yr * 0.98 - yr * 0.36)
+        self._place_labels()
+
+    def _place_labels(self, *_) -> None:
+        """Put the frequency label at the top right and its sub-label directly beneath it."""
+        top = self._yr_shown * 0.98
+        self._label.setPos(-0.08, top)
+        self._sublabel.setPos(-0.08, top - self._label_height_in_data())
+
+    def _label_height_in_data(self) -> float:
+        """Height of the big frequency label in Y data units.
+
+        Text items are drawn at a fixed pixel size whatever the axis range, so the
+        sub-label offset comes from the label's rendered height (font metrics plus
+        the text document's margin) converted through the view's pixels-per-µV.
+        """
+        px = self._label.textItem.boundingRect().height() + self.LABEL_GAP_PX
+        vb = self.getPlotItem().getViewBox()
+        lo, hi = vb.viewRange()[1]
+        height = vb.height()
+        if height <= 0:  # not laid out yet; the next frame corrects it
+            return (hi - lo) * 0.18
+        return px * (hi - lo) / height

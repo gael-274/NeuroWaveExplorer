@@ -16,7 +16,7 @@ Pick one of the five classic EEG states (δ θ α β γ) with the keyboard and t
 - **NumPy neural network trained at startup:** a 5→24→8 network written from scratch in NumPy trains in a separate process on about 720 simulated EEG windows (around 95% held-out accuracy), then classifies the live signal twice a second.
 - **OpenGL 3D:** a procedurally generated, GPU-rendered 3D brain with cortical folding, per-vertex colours recomputed every frame in NumPy and travelling activation hot-spots, alongside the 2D holographic view.
 - **Custom QPainter rendering:** the brain hologram, animated neural-network backdrop, oscilloscope, spectrum and meters are all hand-drawn widgets, using cached pixmap layers, NumPy-vectorized particles and batched drawing.
-- **Profiling and optimization:** I measured every paint pass and the frame loop, then cut mean frame time from 70.6 ms to 25.5 ms, taking the app from about 14 to roughly 30–40 FPS. Follow-up work moved model training off the UI process and added adaptive quality and an opt-in Performance mode with frame pacing.
+- **Profiling and optimization:** I measured every paint pass and the frame loop, then cut mean frame time from 70.6 ms to 25.5 ms, taking the app from about 14 → 25–40 FPS depending on hardware. Follow-up work moved model training off the UI process and added adaptive quality and an opt-in Performance mode with frame pacing.
 
 ## My role / how it was built
 
