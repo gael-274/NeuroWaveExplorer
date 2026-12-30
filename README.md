@@ -1,8 +1,26 @@
 # NeuroWave Explorer — Brainwave Visualization Simulator
 
-A futuristic, JARVIS-style desktop app that **simulates** the five classic EEG brainwave states (δ θ α β γ) and shows them through real-time scientific visualizations.
+**A real-time brainwave visualization simulator: synthetic EEG, live signal processing and a neural-network classifier behind a JARVIS-style desktop interface.**
+
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![PyQt6](https://img.shields.io/badge/GUI-PyQt6-41CD52?logo=qt&logoColor=white)](https://www.riverbankcomputing.com/software/pyqt/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ![NeuroWave Explorer — Theta mode](docs/screenshots/theta.png)
+
+Pick one of the five classic EEG states (δ θ α β γ) with the keyboard and the app synthesizes a matching signal, analyses it live and visualizes it through a holographic brain, an EEG trace, a spectrum analyzer, an oscilloscope and an AI inference panel.
+
+## Highlights
+
+- **Real-time DSP with SciPy:** a 256 Hz synthetic EEG stream feeds Welch power spectra, absolute and relative band power, a 1/f-compensated dominant frequency and zero-phase band-pass filters, all running live alongside the animation on a single frame clock.
+- **NumPy neural network trained at startup:** a 5→24→8 network written from scratch in NumPy trains in a separate process on about 720 simulated EEG windows (around 95% held-out accuracy), then classifies the live signal twice a second.
+- **OpenGL 3D:** a procedurally generated, GPU-rendered 3D brain with cortical folding, per-vertex colours recomputed every frame in NumPy and travelling activation hot-spots, alongside the 2D holographic view.
+- **Custom QPainter rendering:** the brain hologram, animated neural-network backdrop, oscilloscope, spectrum and meters are all hand-drawn widgets, using cached pixmap layers, NumPy-vectorized particles and batched drawing.
+- **Profiling and optimization:** I measured every paint pass and the frame loop, then cut mean frame time from 70.6 ms to 25.5 ms, taking the app from about 14 to roughly 30–40 FPS. Follow-up work moved model training off the UI process and added adaptive quality and an opt-in Performance mode with frame pacing.
+
+## My role / how it was built
+
+I built NeuroWave Explorer through AI pair-programming with Claude (Anthropic's Claude Code). I directed the project: I set the features, design and constraints, reviewed the changes, tested the app on real hardware, profiled it and iterated on performance and layout. [`CLAUDE.md`](CLAUDE.md) is the working brief the AI followed: the architecture, conventions and rules for the codebase.
 
 > **Important:** NeuroWave Explorer does **not** read, record or measure real brain signals. You pick a brainwave state with the keyboard, and the app *synthesizes* a signal with realistic EEG properties so you can learn and explore. Nothing it shows (cognitive predictions, emotions, activity %) is a measurement or a diagnosis.
 
@@ -17,7 +35,7 @@ pip install -r requirements.txt
 python -m app.main            # or: python app/main.py
 ```
 
-You need Python 3.12 or newer. The app was tested on Python 3.13 with PyQt6 6.x, PyQtGraph 0.14, NumPy 2 and SciPy 1.14+.
+You need Python 3.12 or newer. The app was tested on Python 3.14 with PyQt6 6.12, PyQtGraph 0.14, NumPy 2.5 and SciPy 1.18.
 
 | Option | Effect |
 |---|---|
@@ -130,7 +148,10 @@ Files are saved under `~/NeuroWaveExplorer/` in `screenshots/`, `sessions/` and 
 ```
 NeuroWaveExplorer/
 ├── requirements.txt
-├── README.md
+├── README.md  LICENSE
+├── CLAUDE.md                       # architecture and rules for AI-assisted development
+├── Launch-NeuroWave.bat            # Windows double-click launcher
+├── docs/screenshots/
 └── app/
     ├── main.py                     # entry point, CLI, Qt/OpenGL setup
     ├── assets/icon.svg
@@ -165,3 +186,7 @@ NeuroWaveExplorer/
 ## Disclaimer
 
 This software is for education and demonstration only. It is not a medical device and makes no claims about your brain activity, mental health or cognition. If you have a condition affected by rhythmic sound, such as epilepsy, talk to a clinician before using binaural audio.
+
+## License
+
+[MIT](LICENSE) © 2026 Gael
