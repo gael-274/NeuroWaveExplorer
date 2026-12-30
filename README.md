@@ -36,6 +36,15 @@ You need Python 3.12 or newer. The app was tested on Python 3.13 with PyQt6 6.x,
 
 If audio, voice or OpenGL is missing, that one feature turns itself off and the rest of the app keeps working. Without a voice engine, narration still appears as on-screen captions.
 
+### Launching on Windows
+
+Double-click `Launch-NeuroWave.bat` in the project folder. The first run finds Python (the `py -3` launcher, else `python`), creates `.venv` and installs `requirements.txt`, which takes a minute. After that it starts the app straight away with no console window, reinstalling only when `requirements.txt` changes.
+
+```bat
+Launch-NeuroWave.bat --fullscreen --screen 2   :: options from the table above pass through
+Launch-NeuroWave.bat debug                     :: run in the console with --debug; pauses on error
+```
+
 ---
 
 ## Controls
